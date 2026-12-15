@@ -1,7 +1,8 @@
 """Reading input layers and writing outputs (spec Sections 4 and 5.8).
 
-M1 writes the `natseg blocks` GeoPackage and M2 the `natseg occupancy` one.
-The full output set and the run manifest come in M5.
+M1 writes the `natseg blocks` GeoPackage, M2 the `natseg occupancy` one, and
+M3 the `natseg run` one (layers `psus`, `blocks`, `excluded`). The full
+output set and the run manifest come in M5.
 """
 
 from __future__ import annotations

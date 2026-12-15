@@ -2,9 +2,10 @@
 
 M1 runs the stages up to atomic blocks (read inputs, choose the CRS, prepare
 features, build blocks). M2 adds the occupancy step on its own
-(``run_occupancy``, for ``natseg occupancy``); ``natseg.attach`` holds the
-stage functions M3's full run will chain after the blocks. The remaining
-stages are added in M3 to M5.
+(``run_occupancy``, for ``natseg occupancy``). M3 adds :func:`run`, the full
+pipeline up to PSUs: blocks, occupancy attached to blocks, then empty-block
+handling and greedy merging (``natseg.merge``). Splitting comes in M4, the
+full attribute table and outputs in M5.
 """
 
 from __future__ import annotations
@@ -18,12 +19,12 @@ import geopandas as gpd
 import pandas as pd
 import pyproj
 
-from natseg import attach, occupancy
+from natseg import attach, merge, occupancy
 from natseg.blocks import Blocks, build_blocks, prepare_units
 from natseg.config import NatsegConfig
 from natseg.crs import select_crs, to_crs
 from natseg.features import PreparedFeatures, drop_invisible, prepare_features, water_polygons
-from natseg.io import InputError, read_layer
+from natseg.io import OUTPUT_GPKG, InputError, read_layer, write_layers
 
 logger = logging.getLogger(__name__)
 
@@ -241,4 +242,62 @@ def _summary(
         zero_population_share=zero_share,
         n_population_nodata=n_population_nodata,
         n_residential_nodata=n_res_nodata,
+    )
+
+
+# --------------------------------------------------------------------------
+# Full run (M3)
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Result:
+    """Output of :func:`run` (spec 9), all in ``crs``. M5 adds the summary and manifest."""
+
+    config: NatsegConfig
+    crs: pyproj.CRS
+    units: gpd.GeoDataFrame
+    blocks: gpd.GeoDataFrame  # + size_est, psu_id, excluded_id
+    borders: gpd.GeoDataFrame  # M1 border records (M5 needs them for perimeters)
+    buildings: gpd.GeoDataFrame  # + block_id
+    psus: gpd.GeoDataFrame
+    excluded: gpd.GeoDataFrame
+    occupancy: OccupancySummary
+
+    def write(self) -> Path:
+        """Write natseg_output.gpkg to run.output_dir and return its path.
+
+        Layers: psus, blocks, and excluded when anything is excluded (spec 5.8).
+        Replaces any existing file (``write_layers``).
+        """
+        path = self.config.run.output_dir / OUTPUT_GPKG
+        layers = {"psus": self.psus, "blocks": self.blocks}
+        if len(self.excluded):
+            layers["excluded"] = self.excluded
+        write_layers(path, layers)
+        return path
+
+
+def run(cfg: NatsegConfig) -> Result:
+    """Run the pipeline from inputs to PSUs (stages 1-3 and 5; splitting comes in M4).
+
+    The study area and features are read twice (once for blocks, once for
+    occupancy). That costs little and keeps the M1 and M2 steps unchanged.
+    """
+    blocks_run = run_blocks(cfg)
+    occ = run_occupancy(cfg)
+    buildings, blocks = attach.attach_occupancy(
+        occ.buildings, blocks_run.blocks.blocks, cfg.target.measure
+    )
+    merged = merge.merge_blocks(blocks, blocks_run.blocks.borders, blocks_run.units, cfg)
+    return Result(
+        config=cfg,
+        crs=blocks_run.crs,
+        units=blocks_run.units,
+        blocks=merged.blocks,
+        borders=blocks_run.blocks.borders,
+        buildings=buildings,
+        psus=merged.psus,
+        excluded=merged.excluded,
+        occupancy=occ.summary,
     )

@@ -9,9 +9,11 @@ administrative units, strata, or enumeration areas supplied as constraints. Wher
 no visible feature exists, natseg falls back to an artificial border and flags
 the PSU.
 
-**Status:** early development (milestone M2, occupancy). The config schema and
-CLI exist; the pipeline builds atomic blocks and estimates building occupancy. See [the spec](docs/spec.md)
-for the full design and milestone plan.
+**Status:** early development (milestone M3, greedy partition). The pipeline
+builds atomic blocks, estimates building occupancy, and merges blocks into
+PSUs; splitting oversized blocks (M4) and the full PSU attribute table and
+outputs (M5) are still to come. See [the spec](docs/spec.md) for the full
+design and milestone plan.
 
 ## Install (development)
 
@@ -24,18 +26,22 @@ uv run natseg --help
 
 ```
 uv run natseg validate configs/avrugo.yaml   # check a config and its input files
+uv run natseg run configs/avrugo.yaml        # build PSUs
 uv run natseg blocks configs/avrugo.yaml     # build atomic blocks for inspection in QGIS
 uv run natseg occupancy configs/avrugo.yaml  # estimate households per building
 ```
 
-`natseg blocks` writes `natseg_output.gpkg` (layers `blocks` and `boundaries`) to
-`run.output_dir`. `natseg occupancy` writes the same file with one `buildings`
-layer carrying `p_residential` and `hh_per_building`. Both need local files for
-boundary features (`inputs.features.path`), and `occupancy` also for buildings
-(`inputs.buildings.path`) and, with the default model, the population raster
-(`inputs.population_raster`); fetching from OSM, Google, or WorldPop is not
-implemented yet. `run`, `calibrate`, and `fetch` are defined but not yet
-implemented.
+`natseg run` writes `natseg_output.gpkg` to `run.output_dir` with layers `psus`
+(`psu_id`, `constraint_unit_id`, `size_est`, `mos`, `flag_size`,
+`flag_multipart`), `blocks` (with each block's `psu_id` or `excluded_id`), and
+`excluded` when any empty land is excluded. `natseg blocks` writes the same
+file with layers `blocks` and `boundaries`, and `natseg occupancy` with one
+`buildings` layer carrying `p_residential` and `hh_per_building`. All three
+need local files for boundary features (`inputs.features.path`); `run` and
+`occupancy` also for buildings (`inputs.buildings.path`) and, with the default
+model, the population raster (`inputs.population_raster`). Fetching from OSM,
+Google, or WorldPop is not implemented yet. `calibrate` and `fetch` are
+defined but not yet implemented.
 
 ## Data
 

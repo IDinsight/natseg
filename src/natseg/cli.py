@@ -1,7 +1,8 @@
 """Command-line interface (spec Section 9).
 
-`validate`, `blocks`, and `occupancy` work. The other commands check the
-config and then report which milestone will implement them.
+`validate`, `blocks`, `occupancy`, and `run` work (`run` up to PSUs, M3).
+`calibrate` and `fetch` check the config and then report which milestone
+will implement them.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from natseg import __version__
 from natseg.config import ConfigError, NatsegConfig, load_config
 from natseg.io import OUTPUT_GPKG, InputError, write_layers
 from natseg.occupancy import OccupancyInputError
+from natseg.pipeline import run as run_pipeline  # the command itself is named `run`
 from natseg.pipeline import run_blocks, run_occupancy
 
 logger = logging.getLogger("natseg")
@@ -96,8 +98,26 @@ def validate(config: ConfigArg) -> None:
 @app.command()
 def run(config: ConfigArg) -> None:
     """Run the full pipeline."""
-    _load(config)
-    _not_implemented("run", "M3")
+    cfg = _load(config)
+    try:
+        result = run_pipeline(cfg)
+    except (InputError, OccupancyInputError) as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise typer.Exit(code=1) from e
+    path = result.write()
+    psus = result.psus
+    n_units = result.units["constraint_unit_id"].nunique()
+    typer.echo(f"Wrote {len(psus)} PSUs in {n_units} constraint units to {path}")
+    counts = psus["flag_size"].value_counts()
+    flags = ", ".join(
+        f"{f} {int(counts.get(f, 0))}" for f in ("ok", "oversize", "undersize_isolated", "empty")
+    )
+    typer.echo(f"PSU size flags: {flags}")
+    if len(result.excluded):
+        typer.echo(f"Excluded {len(result.excluded)} empty areas (layer `excluded`).")
+    note = _config_values_note(cfg)
+    if note is not None:
+        typer.echo(note)
 
 
 @app.command()

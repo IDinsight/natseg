@@ -1,5 +1,32 @@
 # Changelog
 
+## M3 Greedy partition (2026-12-15)
+
+- `natseg.graph`: the per-unit dual graph built from M1's border records
+  (barrier pairs removed and kept beside the graph, short borders dropped),
+  `cut_cost` (the one place the edge-weight convention lives), contraction,
+  and seeded tie ranks.
+- `natseg.partition`: the `Partitioner` protocol and `GreedyPartitioner`
+  (smallest undersize component first; rules (a), (a'), (b); component
+  boundaries at the strongest shared edge; barrier checks across whole
+  components; pass-through links only without a direct neighbour).
+- `natseg.merge` (stage 5): per-unit target limits from `target.overrides`,
+  the three empty-block modes with the `isolated` fallback and pass-through
+  links, PSU numbering `{constraint_unit_id}-{k}`, and the `psus` and
+  `excluded` tables (`size_est`, `mos`, `flag_size`, `flag_multipart`).
+- `natseg.run(cfg)` returns a `Result`; `Result.write()` and `natseg run
+  CONFIG.yaml` write `natseg_output.gpkg` with `psus`, `blocks`, and
+  `excluded` (when anything is excluded). Oversized blocks stay whole
+  until M4.
+- Fixtures: buildings for grid town (fixture 1), new island (fixture 4) and
+  barrier-end fixtures; spec 11 invariant checks on every fixture, with
+  `hypothesis` property tests for the partitioner and `merge_blocks`.
+- Design decisions in `docs/decisions.md` under M3.
+- Still to come in M5: the full PSU attribute table, sensitivity bounds,
+  the `boundaries` and `buildings` output layers, `psu_attributes.csv`,
+  `run_summary.md`, `run_manifest.json`, and `Result.summary` and
+  `.manifest`.
+
 ## M2 Occupancy (2026-12-15)
 
 - `natseg.occupancy` (self-contained, imports nothing else from natseg):

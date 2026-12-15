@@ -125,3 +125,55 @@ entry says what was chosen and why.
     `hh_per_building` is null.
 11. **Non-numeric values in an occupancy column count as missing**, so they
     follow `column_missing` like empty cells.
+
+## M3
+
+1. **Dual graph per constraint unit.** Two blocks are adjacent when the
+   summed length of all their shared border segments is above
+   `min_shared_border_m` (strictly) and none of it is a barrier. `s_ij` is
+   the strongest class on any of those segments. A pair with any barrier
+   segment is a barrier pair whatever its length. Blocks touching at a
+   point only are not adjacent. M1 builds blocks per unit, so there is no
+   edge between units and each unit is partitioned on its own.
+2. **Seeded tie-breaking.** Each node gets a random rank from
+   `numpy.random.default_rng(run.seed)` (a permutation over the unit's
+   sorted node ids). Ties in size (smallest component first) and in boundary
+   strength (neighbour choice, empty-group host choice) go to the lowest
+   rank; a merged component keeps the lower of its two ranks.
+3. **Empty groups** are built by joining candidate pairs along graph edges,
+   weakest first, skipping any join that would put two barrier-separated
+   blocks in one group, so a group cannot wrap around a barrier's end.
+4. **Merge mode** handles groups in order of their lowest block id. A group
+   joins the adjacent populated block whose strongest shared border is the
+   weakest, checked for barriers against that block and the groups already
+   joined to it. A group whose neighbours are all barrier-separated or
+   empty takes the `isolated` fallback.
+5. **Pass-through links** exist only in `keep` and `exclude` modes. When two
+   components share several empty groups, the link takes the strongest of
+   them. A merged PSU's area for `max_area_km2` leaves out the empty land.
+   `flag_multipart` is set when the dissolved PSU has more than one polygon.
+6. **Target overrides**: `target.overrides.field` must be a column of the
+   constraint units layer (an input error otherwise, including when there is
+   no constraint layer). A unit with a null value uses the top-level target.
+7. **M3 output.** `natseg run` writes `natseg_output.gpkg` with `psus`
+   (`psu_id`, `constraint_unit_id`, `size_est`, `mos`, `flag_size`,
+   `flag_multipart`), `blocks` (with `size_est`, `psu_id`, `excluded_id`),
+   and `excluded` when anything is excluded (one row per excluded group:
+   `excluded_id`, `constraint_unit_id`, `size_est`), replacing any existing
+   file. PSU sequence numbers follow each PSU's lowest block id within its
+   unit, `empty` PSUs included; `excluded_id` counts from 1 across the run.
+8. **Oversized blocks stay whole until M4.** A block above `split_above` is an
+   ordinary node; its PSU is flagged `oversize`, and the run logs how many
+   there are.
+9. **Rows sharing a `constraint_unit_id` are one unit.** When the
+   constraint layer has several rows with the same id, their blocks are
+   partitioned together and their PSUs numbered in one sequence, in order of
+   the id's first row. M1 builds blocks row by row, so no border joins blocks
+   of different rows and no PSU spans two rows. If such rows have different
+   values of `target.overrides.field`, the last row's value sets the limits.
+10. **Sizes are compared exactly, summed with `math.fsum`.** No tolerance:
+    undersize is `< min` and a merge fits at `<= max`. A component's size is
+    the `fsum` of its partition-graph node sizes, and that same number is the
+    PSU's `size_est` and decides its `flag_size`. `fsum` does not depend on
+    the order nodes merged in, so a PSU that greedy treated as reaching `min`
+    is never reported (and flagged) one ulp below it.

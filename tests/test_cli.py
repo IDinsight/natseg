@@ -63,7 +63,7 @@ def test_validate_missing_config(tmp_path: Path) -> None:
     assert "not found" in result.output
 
 
-@pytest.mark.parametrize("command", ["run", "calibrate", "fetch"])
+@pytest.mark.parametrize("command", ["calibrate", "fetch"])
 def test_unimplemented_commands(
     command: str, minimal: dict[str, Any], write_yaml: WriteYaml
 ) -> None:
@@ -205,3 +205,45 @@ def test_occupancy_raster_error(tmp_path: Path) -> None:
     result = runner.invoke(app, ["occupancy", str(config)])
     assert result.exit_code == 1
     assert "Error: cannot open raster" in result.output
+
+
+def test_run_grid_town(tmp_path: Path) -> None:
+    config = write_fixture("grid_town", tmp_path)
+    result = runner.invoke(app, ["run", str(config)])
+    assert result.exit_code == 0, result.output
+    out = tmp_path / "out" / "natseg_output.gpkg"
+    assert {name for name, _ in pyogrio.list_layers(out)} == {"psus", "blocks", "excluded"}
+    psus = gpd.read_file(out, layer="psus")
+    assert list(psus.columns) == [
+        "psu_id",
+        "constraint_unit_id",
+        "size_est",
+        "mos",
+        "flag_size",
+        "flag_multipart",
+        "geometry",
+    ]
+    assert f"Wrote {len(psus)} PSUs in 2 constraint units to {out}" in result.output
+    assert "PSU size flags: ok " in result.output
+    assert "Excluded 1 empty areas (layer `excluded`)." in result.output
+    blocks = gpd.read_file(out, layer="blocks")
+    assert {"size_est", "psu_id", "excluded_id"} <= set(blocks.columns)
+
+
+def test_run_isolated_keep_has_no_excluded_layer(tmp_path: Path) -> None:
+    config = write_fixture("grid_town", tmp_path, {"empty_blocks": {"isolated": "keep"}})
+    result = runner.invoke(app, ["run", str(config)])
+    assert result.exit_code == 0, result.output
+    out = tmp_path / "out" / "natseg_output.gpkg"
+    assert {name for name, _ in pyogrio.list_layers(out)} == {"psus", "blocks"}
+    assert "empty 1" in result.output
+    assert "Excluded" not in result.output
+
+
+def test_run_missing_buildings(tmp_path: Path) -> None:
+    config = write_fixture("grid_town", tmp_path)
+    (tmp_path / "buildings.gpkg").unlink()
+    result = runner.invoke(app, ["run", str(config)])
+    assert result.exit_code == 1
+    assert "Error:" in result.output
+    assert "buildings.gpkg" in result.output

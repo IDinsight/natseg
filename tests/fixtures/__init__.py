@@ -7,7 +7,7 @@ reprojection is a no-op.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -41,6 +41,8 @@ class Fixture(NamedTuple):
     features: gpd.GeoDataFrame
     buildings: gpd.GeoDataFrame | None = None
     population: Population | None = None
+    # Config sections the fixture needs, merged into write_fixture's default config.
+    config: dict[str, dict[str, Any]] | None = None
 
 
 def write_raster(path: Path, population: Population) -> Path:
@@ -80,6 +82,7 @@ def features_frame(rows: Sequence[tuple[BaseGeometry, dict[str, str]]]) -> gpd.G
 
 def _builders() -> dict[str, Callable[[], Fixture]]:
     # Imported here to avoid a circular import (the modules import Fixture).
+    from fixtures.barriers import barrier_end, island
     from fixtures.dirty_topology import clean_topology, dirty_topology
     from fixtures.grid_town import grid_town
     from fixtures.mixed_footprints import mixed_footprints
@@ -89,11 +92,21 @@ def _builders() -> dict[str, Callable[[], Fixture]]:
         "dirty_topology": dirty_topology,
         "clean_topology": clean_topology,
         "mixed_footprints": mixed_footprints,
+        "island": island,
+        "barrier_end": barrier_end,
     }
 
 
-def write_fixture(name: str, directory: Path) -> Path:
-    """Write a fixture's layers as GeoPackages plus a config.yaml; return the config path."""
+def write_fixture(
+    name: str,
+    directory: Path,
+    config: Mapping[str, Mapping[str, Any]] | None = None,
+) -> Path:
+    """Write a fixture's layers as GeoPackages plus a config.yaml; return the config path.
+
+    Each section of the default config is updated with the fixture's own
+    ``config``, then with ``config``; a section the default lacks is created.
+    """
     fixture = _builders()[name]()
     directory.mkdir(parents=True, exist_ok=True)
     inputs: dict[str, Any] = {}
@@ -116,11 +129,14 @@ def write_fixture(name: str, directory: Path) -> Path:
         raster = write_raster(directory / "population.tif", fixture.population)
         inputs["population_raster"] = str(raster)
 
-    config = {
+    data: dict[str, dict[str, Any]] = {
         "run": {"name": name, "output_dir": str(directory / "out")},
         "inputs": inputs,
         "occupancy": {"persons_per_household": 5},
     }
+    for edits in (fixture.config or {}, config or {}):
+        for section, values in edits.items():
+            data.setdefault(section, {}).update(values)
     path = directory / "config.yaml"
-    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
     return path
