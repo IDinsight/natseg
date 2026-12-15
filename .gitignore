@@ -1,0 +1,25 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Tooling caches
+.coverage
+coverage.xml
+htmlcov/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+
+# Real input data, downloads, and run outputs never go in the repository
+# (spec Section 10). Anchored to the root so src/natseg/data/ is not ignored.
+/data/
+/outputs/
+/cache/

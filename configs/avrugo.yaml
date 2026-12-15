@@ -1,0 +1,92 @@
+# Example config for the Avrugo ward pilot (spec Section 8 and M6).
+# Paths are relative to the directory natseg is run from (the project root).
+# Input data lives under data/, which is git-ignored: never commit real data.
+
+run:
+  name: avrugo-pilot
+  output_dir: outputs/avrugo-pilot
+  seed: 20261214
+  crs: auto                      # or an EPSG code
+
+inputs:
+  study_area: data/avrugo_ward.gpkg     # one ward from GRID3 NGA Operational Wards v4.0
+  constraint_units: null                 # optional; admin units inside the study area
+  constraint_id_field: null
+  buildings:
+    source: google               # google | microsoft | overture | ecopia | file
+    path: null                   # required when source = file or ecopia
+  features:
+    source: osm                  # osm | file
+    path: null
+  known_sites: data/facilities.gpkg      # optional
+  population_raster: data/worldpop_constrained_100m.tif   # default households-per-building model
+  residential_raster: null               # optional
+  calibration: null                      # later milestone: area-level listing counts
+
+target:
+  measure: households            # households | buildings (filtered building or compound count)
+  size: 40                       # ideal PSU size, in units of `measure`
+  min: 30                        # PSUs below this are merged where possible
+  max: 50                        # merges that would exceed this are avoided where possible
+  split_above: 80                # blocks larger than this are split (Section 5.4)
+  max_area_km2: null             # optional soft cap on PSU area, to limit walking in sparse areas
+  overrides:                     # optional: different targets by constraint unit
+    field: null                  # column in the constraint units layer, e.g. urban_rural
+    values: {}                   # e.g. {rural: {size: 30, min: 20, max: 40, split_above: 60}}
+
+empty_blocks:
+  mode: merge                    # merge | keep | exclude (Section 5.6)
+  below: 0.5                     # blocks with estimated size below this are empty
+  floor_mos: 1                   # keep mode: measure of size given to empty PSUs
+  isolated: exclude              # merge mode fallback when no neighbor is allowed: keep | exclude
+
+boundaries:
+  snap_tolerance_m: 2
+  min_dangle_m: 25
+  min_block_area_m2: 500
+  min_shared_border_m: 10
+  block_feature_min_class: minor_road
+  # Entries here are merged over the defaults, so list only classes you change,
+  # e.g. `canal: {barrier: true}`. The full default table is shown for reference.
+  classes:                       # strength: higher = stronger, preferred PSU border
+    river:        {strength: 10, barrier: true}
+    railway:      {strength: 9,  barrier: false}
+    major_road:   {strength: 8,  barrier: true}    # motorway, trunk, primary
+    canal:        {strength: 7,  barrier: false}
+    secondary:    {strength: 6,  barrier: false}   # secondary, tertiary
+    minor_road:   {strength: 4,  barrier: false}   # residential, unclassified
+    stream:       {strength: 3,  barrier: false}
+    track:        {strength: 2,  barrier: false}
+    path:         {strength: 1,  barrier: false}
+    artificial:   {strength: 0,  barrier: false}
+  osm_tag_map: default           # or path to a YAML mapping of OSM tags to classes
+
+occupancy:                       # Section 6
+  source: estimate               # estimate (run natseg.occupancy) | column (use existing values)
+  column: null                   # source = column: occupancy column in the buildings layer
+  column_units: households       # source = column: households | people
+  column_missing: error          # source = column: error | zero
+  # PLACEHOLDER, not a real estimate. Replace with mean household size for the
+  # study area from the most recent DHS or census before any real run.
+  persons_per_household: 5.0
+  count_unit: building           # building | compound
+  compound_distance_m: 5
+  filters: [confidence, area, known_sites]   # residential filters (Section 6.4)
+  min_confidence: 0.70
+  min_building_area_m2: 12
+  max_residential_area_m2: null  # optional upper cutoff (Section 6.4)
+  households_per_building:       # Section 6.5
+    model: population_raster     # population_raster | area_bins | constant
+    settlement_types: null       # optional layer path, or "density" for the building-density rule
+    area_bins_m2: [12, 40, 100, 250]     # area_bins model: lower bin edges; last bin is open-ended
+    per_bin: [0.25, 0.75, 1.0, 2.0]      # area_bins model: households per building in each bin (placeholders)
+    rho: 1.5                     # constant model: buildings per household (placeholder)
+    low_factor: 0.8              # sensitivity bounds for hh_est_low/high
+    high_factor: 1.25
+
+partition:
+  method: greedy                 # greedy (metis later)
+  split_method: bisection
+
+outputs:
+  write_buildings_layer: false

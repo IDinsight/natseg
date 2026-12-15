@@ -1,0 +1,130 @@
+"""Command-line interface (spec Section 9).
+
+M0 provides the full command set. `validate` works; the other commands check
+the config and then report which milestone will implement them.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from pydantic import ValidationError
+
+from natseg import __version__
+from natseg.config import ConfigError, NatsegConfig, load_config
+
+logger = logging.getLogger("natseg")
+
+app = typer.Typer(
+    name="natseg",
+    help="Natural-boundary segmentation for survey sampling frames.",
+    no_args_is_help=True,
+    add_completion=False,
+)
+
+ConfigArg = Annotated[
+    Path,
+    typer.Argument(help="Path to the natseg YAML config.", show_default=False),
+]
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"natseg {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def _main(
+    verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Show debug messages.")] = False,
+    quiet: Annotated[
+        bool, typer.Option("--quiet", "-q", help="Show warnings and errors only.")
+    ] = False,
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version", callback=_version_callback, is_eager=True, help="Show the version."
+        ),
+    ] = False,
+) -> None:
+    if verbose and quiet:
+        raise typer.BadParameter("--verbose and --quiet cannot be used together")
+    level = logging.DEBUG if verbose else logging.WARNING if quiet else logging.INFO
+    # force=True so repeated invocations in one process (tests) pick up the
+    # new level instead of keeping the first call's handler.
+    logging.basicConfig(level=level, format="%(levelname)s: %(message)s", force=True)
+
+
+def _load(path: Path) -> NatsegConfig:
+    """Load a config, turning load errors into a readable message and exit code 1."""
+    try:
+        return load_config(path)
+    except ConfigError as e:
+        typer.echo(f"Error: {e}", err=True)
+    except ValidationError as e:
+        typer.echo(f"Error: {path} is not a valid natseg config:", err=True)
+        for err in e.errors():
+            loc = ".".join(str(p) for p in err["loc"]) or "(top level)"
+            typer.echo(f"  {loc}: {err['msg']}", err=True)
+    raise typer.Exit(code=1)
+
+
+def _not_implemented(command: str, milestone: str) -> None:
+    typer.echo(f"`natseg {command}` is not implemented yet (planned for {milestone}).", err=True)
+    raise typer.Exit(code=1)
+
+
+@app.command()
+def validate(config: ConfigArg) -> None:
+    """Check the config and that its local input files exist, without running."""
+    cfg = _load(config)
+    missing = {k: p for k, p in cfg.local_input_paths().items() if not p.exists()}
+    if missing:
+        typer.echo("Config is valid, but these input files were not found:", err=True)
+        for key, p in missing.items():
+            typer.echo(f"  {key}: {p}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(f"{config}: config and inputs OK.")
+
+
+@app.command()
+def run(config: ConfigArg) -> None:
+    """Run the full pipeline."""
+    _load(config)
+    _not_implemented("run", "M3")
+
+
+@app.command()
+def blocks(config: ConfigArg) -> None:
+    """Stop after building atomic blocks, for inspection in QGIS."""
+    _load(config)
+    _not_implemented("blocks", "M1")
+
+
+@app.command()
+def occupancy(config: ConfigArg) -> None:
+    """Run only the occupancy module and write buildings with occupancy columns."""
+    _load(config)
+    _not_implemented("occupancy", "M2")
+
+
+@app.command()
+def calibrate(config: ConfigArg) -> None:
+    """Fit households-per-building values from area-level listing counts."""
+    _load(config)
+    _not_implemented("calibrate", "a later milestone")
+
+
+@app.command()
+def fetch(config: ConfigArg) -> None:
+    """Download and cache configured data sources."""
+    _load(config)
+    _not_implemented("fetch", "the data adapters, before the M6 pilots")
+
+
+def main() -> None:
+    """Console-script entry point."""
+    app()
