@@ -1,5 +1,26 @@
 # Changelog
 
+## M5 Outputs (2026-12-15)
+
+- `natseg.attributes.describe_psus` (stage 6): the full spec 5.7 PSU
+  table: `hh_est`, `hh_est_low`/`hh_est_high` (from `low_factor` /
+  `high_factor`; no input supplies published bounds in v1), building
+  counts, `n_blocks`, `area_km2`, `perim_natural_share`, `perim_by_class`,
+  `polsby_popper`, `flag_institution`, `flag_sensitive`.
+- `run_summary.md`: PSU size distribution, size and artificial-border
+  shares, excluded area and building counts by constraint unit, building
+  drops, population mismatches and nodata counts, config-value and ODbL
+  notes.
+- `run_manifest.json`: resolved config, natseg version, working CRS, input
+  paths with per-file SHA-256 (Shapefile sidecars and directories
+  included), data sources and licences, seed, timestamps.
+- `Result` gains `boundaries`, `summary`, `manifest`; `Result.write()` and
+  `natseg run` write `natseg_output.gpkg` (`psus`, `blocks`, `boundaries`,
+  `excluded` when any, `buildings` when `outputs.write_buildings_layer`),
+  `psu_attributes.csv`, `run_summary.md`, `run_manifest.json`.
+- Design decisions in `docs/decisions.md` under M5.
+- Still to come: data fetchers and the real-data pilots (M6).
+
 ## M4 Splitting (2026-12-15)
 
 - `natseg.split` (stage 4): blocks above `split_above` are re-polygonized

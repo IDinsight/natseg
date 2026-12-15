@@ -6,16 +6,20 @@ features, build blocks). M2 adds the occupancy step on its own
 pipeline up to PSUs: blocks, occupancy attached to blocks, then empty-block
 handling and greedy merging (``natseg.merge``). M4 adds splitting oversized
 blocks (stage 4, ``natseg.split``) and the two flags it produces
-(``natseg.attributes``), run on in-memory inputs by :func:`build_psus`. The
-full attribute table and outputs come in M5.
+(``natseg.attributes``), run on in-memory inputs by :func:`build_psus`. M5
+adds stage 6, the full PSU attribute table (``attributes.describe_psus``),
+and stage 7: :class:`Result` carries the run summary and manifest, and
+``Result.write()`` writes every output file (spec 5.8).
 """
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import geopandas as gpd
 import pandas as pd
@@ -26,7 +30,17 @@ from natseg.blocks import Blocks, build_blocks, prepare_units
 from natseg.config import NatsegConfig
 from natseg.crs import select_crs, to_crs
 from natseg.features import PreparedFeatures, drop_invisible, prepare_features, water_polygons
-from natseg.io import OUTPUT_GPKG, InputError, read_layer, write_layers
+from natseg.io import (
+    ATTRIBUTES_CSV,
+    MANIFEST_JSON,
+    OUTPUT_GPKG,
+    SUMMARY_MD,
+    InputError,
+    build_manifest,
+    read_layer,
+    write_csv,
+    write_layers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +97,17 @@ def run_blocks(cfg: NatsegConfig) -> BlocksResult:
     )
 
 
+def boundaries_layer(blocks_run: BlocksResult) -> gpd.GeoDataFrame:
+    """The ``boundaries`` output layer, shared by ``natseg blocks`` and ``natseg run``.
+
+    Every classified line, including the classes held back for splitting,
+    clipped back to the study area (the prepared lines extend past it by the
+    clip buffer). Artificial borders are not lines here; they show as block
+    and PSU outlines and in ``perim_by_class`` (decision M5-8).
+    """
+    return blocks_run.features.lines.clip(blocks_run.study_area.union_all())
+
+
 # --------------------------------------------------------------------------
 # Occupancy (M2)
 # --------------------------------------------------------------------------
@@ -109,7 +134,7 @@ def load_buildings(
 
 @dataclass(frozen=True)
 class OccupancySummary:
-    """Numbers for ``run_summary.md`` (written in M5), printed by ``natseg occupancy``.
+    """Numbers for ``run_summary.md``, also printed by ``natseg occupancy``.
 
     Fields that are None did not apply to the run (no population raster, no
     residential raster). Shares and counts cover the buildings kept in the
@@ -248,7 +273,7 @@ def _summary(
 
 
 # --------------------------------------------------------------------------
-# Full run (M3, M4)
+# Full run (M3 to M5)
 # --------------------------------------------------------------------------
 
 
@@ -259,7 +284,7 @@ class Psus:
     blocks: gpd.GeoDataFrame  # split blocks + size_est, psu_id, excluded_id
     borders: gpd.GeoDataFrame  # border records after splitting
     buildings: gpd.GeoDataFrame  # + block_id (after splitting)
-    psus: gpd.GeoDataFrame  # merge.PSU_COLUMNS + attributes.FLAG_COLUMNS
+    psus: gpd.GeoDataFrame  # attributes.PSU_ATTRIBUTE_COLUMNS + geometry
     excluded: gpd.GeoDataFrame
 
 
@@ -270,11 +295,13 @@ def build_psus(
     lines: gpd.GeoDataFrame,
     buildings: gpd.GeoDataFrame,
     cfg: NatsegConfig,
+    known_sites: gpd.GeoDataFrame | None = None,
 ) -> Psus:
-    """Stages 3 to 5 and the M4 flags on in-memory inputs (no file access).
+    """Stages 3 to 6 on in-memory inputs (no file access).
 
     ``blocks`` and ``borders`` are M1's, ``lines`` the prepared feature lines
-    of every class, ``buildings`` carry their occupancy columns.
+    of every class, ``buildings`` carry their occupancy columns, and
+    ``known_sites`` (in the same CRS, or None) sets ``flag_institution``.
     """
     measure = cfg.target.measure
     assigned, sized = attach.attach_occupancy(buildings, blocks, measure)
@@ -283,7 +310,9 @@ def build_psus(
     # split.split_oversized), which also sets the final block sizes.
     assigned, sized = attach.attach_occupancy(buildings, cut.blocks, measure)
     merged = merge.merge_blocks(sized, cut.borders, units, cfg)
-    psus = attributes.add_flags(merged.psus, merged.blocks, cut.borders, assigned, measure)
+    psus = attributes.describe_psus(
+        merged.psus, merged.blocks, cut.borders, assigned, units, known_sites, cfg
+    )
     return Psus(
         blocks=merged.blocks,
         borders=cut.borders,
@@ -295,40 +324,81 @@ def build_psus(
 
 @dataclass(frozen=True)
 class Result:
-    """Output of :func:`run` (spec 9), all in ``crs``. M5 adds the summary and manifest."""
+    """Output of :func:`run` (spec 9), all in ``crs``."""
 
     config: NatsegConfig
     crs: pyproj.CRS
     units: gpd.GeoDataFrame
     blocks: gpd.GeoDataFrame  # split blocks + size_est, psu_id, excluded_id
-    borders: gpd.GeoDataFrame  # border records after splitting (M5 needs them for perimeters)
+    borders: gpd.GeoDataFrame  # border records after splitting
     buildings: gpd.GeoDataFrame  # + block_id (after splitting)
-    psus: gpd.GeoDataFrame
+    psus: gpd.GeoDataFrame  # attributes.PSU_ATTRIBUTE_COLUMNS + geometry
     excluded: gpd.GeoDataFrame
     occupancy: OccupancySummary
+    boundaries: gpd.GeoDataFrame  # classified feature lines, clipped to the study area
+    summary: str  # text of run_summary.md
+    manifest: dict[str, Any]  # content of run_manifest.json
 
-    def write(self) -> Path:
-        """Write natseg_output.gpkg to run.output_dir and return its path.
+    def _buildings_layer(self) -> gpd.GeoDataFrame:
+        """Every kept building with its columns plus ``psu_id`` (NA if excluded or in no block)."""
+        psu_of = pd.Series(
+            self.blocks["psu_id"].astype("string").to_numpy(),
+            index=self.blocks["block_id"].astype("int64").to_numpy(),
+        )
+        out = self.buildings.copy()
+        out["psu_id"] = out["block_id"].map(psu_of).astype("string")
+        return out
 
-        Layers: psus, blocks, and excluded when anything is excluded (spec 5.8).
-        Replaces any existing file (``write_layers``).
+    def write(self) -> list[Path]:
+        """Write the outputs to run.output_dir (stage 7, spec 5.8); return their paths.
+
+        ``natseg_output.gpkg`` (layers psus, blocks, boundaries, excluded when
+        anything is excluded, buildings when ``outputs.write_buildings_layer``;
+        any existing file is replaced), ``psu_attributes.csv``,
+        ``run_summary.md``, and ``run_manifest.json``. Only serializes what
+        :func:`run` built, so writing twice gives the same files.
         """
-        path = self.config.run.output_dir / OUTPUT_GPKG
-        layers = {"psus": self.psus, "blocks": self.blocks}
+        out_dir = self.config.run.output_dir
+        out_dir.mkdir(parents=True, exist_ok=True)
+        gpkg = out_dir / OUTPUT_GPKG
+        layers = {"psus": self.psus, "blocks": self.blocks, "boundaries": self.boundaries}
         if len(self.excluded):
             layers["excluded"] = self.excluded
-        write_layers(path, layers)
-        return path
+        if self.config.outputs.write_buildings_layer:
+            layers["buildings"] = self._buildings_layer()
+        write_layers(gpkg, layers)
+
+        csv = out_dir / ATTRIBUTES_CSV
+        write_csv(self.psus, csv)
+        summary = out_dir / SUMMARY_MD
+        summary.write_text(self.summary, encoding="utf-8", newline="\n")
+        manifest = out_dir / MANIFEST_JSON
+        manifest.write_text(
+            json.dumps(self.manifest, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        return [gpkg, csv, summary, manifest]
+
+
+def _now() -> str:
+    """UTC time to the second, ISO 8601 (manifest timestamps)."""
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def run(cfg: NatsegConfig) -> Result:
-    """Run the pipeline from inputs to PSUs (stages 1 to 5).
+    """Run the whole pipeline (stages 1 to 6) and build the summary and manifest.
 
     The study area and features are read twice (once for blocks, once for
-    occupancy). That costs little and keeps the M1 and M2 steps unchanged.
+    occupancy), and known sites twice when the filter uses them. That costs
+    little and keeps the M1 and M2 steps unchanged.
     """
+    started_at = _now()
     blocks_run = run_blocks(cfg)
     occ = run_occupancy(cfg)
+    known_sites = None
+    if cfg.inputs.known_sites is not None:
+        known_sites = to_crs(read_layer(cfg.inputs.known_sites), blocks_run.crs, name="known sites")
     out = build_psus(
         blocks_run.units,
         blocks_run.blocks.blocks,
@@ -336,7 +406,12 @@ def run(cfg: NatsegConfig) -> Result:
         blocks_run.features.lines,
         occ.buildings,
         cfg,
+        known_sites=known_sites,
     )
+    summary = attributes.run_summary(
+        cfg, blocks_run.units, out.psus, out.blocks, out.buildings, out.excluded, occ.summary
+    )
+    manifest = build_manifest(cfg, blocks_run.crs, started_at, _now())
     return Result(
         config=cfg,
         crs=blocks_run.crs,
@@ -347,4 +422,7 @@ def run(cfg: NatsegConfig) -> Result:
         psus=out.psus,
         excluded=out.excluded,
         occupancy=occ.summary,
+        boundaries=boundaries_layer(blocks_run),
+        summary=summary,
+        manifest=manifest,
     )

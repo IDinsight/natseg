@@ -217,3 +217,56 @@ entry says what was chosen and why.
    land). `flag_large_structures`: spec 5.7's rule, largest building at least
    half of a positive `size_est`. Both are added to `psus` by
    `natseg.attributes.add_flags`; M5 builds the rest of the table.
+
+## M5
+
+1. **Perimeters** come from the border records: a PSU's perimeter is every
+   border row of its blocks that faces no block, another PSU's block, or
+   excluded land. Unit-edge segments with no feature (M1-15) are keyed
+   `"none"` in `perim_by_class` and are not natural in
+   `perim_natural_share`, as they lie on no visible feature.
+   `perim_by_class` has sorted keys and lengths rounded to 0.01 m; the share
+   uses unrounded lengths. `polsby_popper` uses the dissolved geometry's
+   area and length, so interior rings (around excluded land) count as
+   perimeter. This resolves M1-15.
+2. **Building counts.** `n_buildings` counts building rows in the PSU;
+   `n_buildings_filtered` is Σ `p_residential`, spec 6.2's filtered building
+   (or compound) count: one per compound in compound mode, fractional with
+   the raster filter.
+3. **Sensitivity.** No supported input publishes population bounds, so
+   `hh_est_low/high` are always `low_factor`/`high_factor` × `hh_est`
+   (as M2-10), for every households run including the column source;
+   `hh_est = size_est`. `flag_sensitive` uses the PSU's unit limits and
+   `flag_size`'s comparisons: `(low < min) != (high < min)` or `(low > max)
+   != (high > max)`.
+4. **`flag_institution`**: the PSU intersects any feature of
+   `inputs.known_sites`, whether or not the `known_sites` filter runs;
+   `False` everywhere without that input.
+5. **CSV encoding**: same columns as the `psus` layer without geometry;
+   booleans as 0/1 (as GeoPackage stores them; numeric in Stata and R);
+   missing values as empty cells.
+6. **Summary statistics**: over all PSUs, `empty` included; SD with
+   `ddof=1`; linear quantiles at 0, 10, 25, 50, 75, 90, 100%. "Failing size
+   limits" means `undersize`, `oversize`, or `undersize_isolated`; `empty`
+   is a chosen mode and is only counted. The summary has no timestamps, so
+   it is identical across runs.
+7. **Manifest inputs and licences.** Every path from `local_input_paths()`
+   is recorded absolute, with a SHA-256 per file: all `<stem>.*` files for
+   a Shapefile, all files under a directory, none for a missing path.
+   Licences are recorded for buildings and features from their `source`
+   (a local file with `source: google` gets CC BY 4.0); `file` sources get
+   null; `version` is null for local files (no fetchers yet; the hash
+   identifies the file). The population raster has no `source` key; when it
+   is set it is recorded as spec 10's default, WorldPop under CC BY 4.0
+   (an assumption: the config cannot say otherwise). Overture buildings are
+   recorded as ODbL (not in spec 10's list). Timestamps `started_at` /
+   `finished_at` are UTC ISO 8601 to the second, set by `run()`; the
+   manifest also records the resolved working CRS.
+8. **Output layers.** `boundaries` is the same layer `natseg blocks`
+   writes (classified feature lines of every class, clipped to the study
+   area); artificial borders are not added as lines. The optional
+   `buildings` layer is every kept building with its columns plus
+   `psu_id`.
+9. **`Result.summary`** is the Markdown text and **`Result.manifest`** the
+   JSON-ready dict, both built by `run()`; `write()` only serializes them
+   and returns the paths written.

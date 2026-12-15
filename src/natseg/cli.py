@@ -1,8 +1,8 @@
 """Command-line interface (spec Section 9).
 
-`validate`, `blocks`, `occupancy`, and `run` work (`run` up to PSUs, M3).
-`calibrate` and `fetch` check the config and then report which milestone
-will implement them.
+`validate`, `blocks`, `occupancy`, and `run` work; `run` is the full
+pipeline and writes every output file (spec 5.8). `calibrate` and `fetch`
+check the config and then report which milestone will implement them.
 """
 
 from __future__ import annotations
@@ -15,11 +15,12 @@ import typer
 from pydantic import ValidationError
 
 from natseg import __version__
+from natseg.attributes import config_values_note
 from natseg.config import ConfigError, NatsegConfig, load_config
 from natseg.io import OUTPUT_GPKG, InputError, write_layers
 from natseg.occupancy import OccupancyInputError
+from natseg.pipeline import boundaries_layer, run_blocks, run_occupancy
 from natseg.pipeline import run as run_pipeline  # the command itself is named `run`
-from natseg.pipeline import run_blocks, run_occupancy
 
 logger = logging.getLogger("natseg")
 
@@ -104,10 +105,12 @@ def run(config: ConfigArg) -> None:
     except (InputError, OccupancyInputError) as e:
         typer.echo(f"Error: {e}", err=True)
         raise typer.Exit(code=1) from e
-    path = result.write()
+    paths = result.write()
     psus = result.psus
     n_units = result.units["constraint_unit_id"].nunique()
-    typer.echo(f"Wrote {len(psus)} PSUs in {n_units} constraint units to {path}")
+    typer.echo(f"Wrote {len(psus)} PSUs in {n_units} constraint units to {cfg.run.output_dir}:")
+    for path in paths:
+        typer.echo(f"  {path}")
     counts = psus["flag_size"].value_counts()
     flags = ", ".join(
         f"{f} {int(counts.get(f, 0))}" for f in ("ok", "oversize", "undersize_isolated", "empty")
@@ -115,7 +118,8 @@ def run(config: ConfigArg) -> None:
     typer.echo(f"PSU size flags: {flags}")
     if len(result.excluded):
         typer.echo(f"Excluded {len(result.excluded)} empty areas (layer `excluded`).")
-    note = _config_values_note(cfg)
+    # Spec 6.5 and 8: the CLI states when estimates rest on config values.
+    note = config_values_note(cfg)
     if note is not None:
         typer.echo(note)
 
@@ -129,41 +133,10 @@ def blocks(config: ConfigArg) -> None:
     except InputError as e:
         typer.echo(f"Error: {e}", err=True)
         raise typer.Exit(code=1) from e
-    # The boundaries layer shows every classified line used, including the
-    # classes held back for splitting, clipped back to the study area (the
-    # prepared lines extend past it by the clip buffer).
-    boundaries = result.features.lines.clip(result.study_area.union_all())
     path = cfg.run.output_dir / OUTPUT_GPKG
-    write_layers(path, {"blocks": result.blocks.blocks, "boundaries": boundaries})
+    write_layers(path, {"blocks": result.blocks.blocks, "boundaries": boundaries_layer(result)})
     n_units = result.units["constraint_unit_id"].nunique()
     typer.echo(f"Wrote {len(result.blocks.blocks)} blocks in {n_units} constraint units to {path}")
-
-
-def _config_values_note(cfg: NatsegConfig) -> str | None:
-    """The note spec 6.5 and 8 ask for when household estimates rest on config values.
-
-    None when no household estimate is made (``measure: buildings``) or when
-    households come straight from a column.
-    """
-    occ = cfg.occupancy
-    if cfg.target.measure == "buildings":
-        return None
-    if occ.source == "column":
-        if occ.column_units != "people":
-            return None
-        keys = ["occupancy.persons_per_household"]
-    else:
-        hpb = "occupancy.households_per_building"
-        keys = {
-            "population_raster": ["occupancy.persons_per_household"],
-            "area_bins": [f"{hpb}.area_bins_m2", f"{hpb}.per_bin"],
-            "constant": [f"{hpb}.rho"],
-        }[occ.households_per_building.model]
-    return (
-        f"Note: household estimates rest on config values ({', '.join(keys)}). "
-        "Defaults are placeholders: set them from local information (e.g. a recent "
-        "DHS, NFHS, or census) and treat the estimates as rough."
-    )
 
 
 @app.command()
@@ -200,7 +173,7 @@ def occupancy(config: ConfigArg) -> None:
             f"{s.n_residential_nodata} buildings fell in nodata cells of the residential "
             "raster and kept their residential probability."
         )
-    note = _config_values_note(cfg)
+    note = config_values_note(cfg)
     if note is not None:
         typer.echo(note)
 

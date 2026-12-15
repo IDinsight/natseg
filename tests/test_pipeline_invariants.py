@@ -1,13 +1,18 @@
-"""End-to-end runs on the synthetic fixtures: spec 11 invariants and known answers (M3, M4)."""
+"""End-to-end runs on the synthetic fixtures: spec 11 invariants and known answers (M3-M5)."""
 
 from __future__ import annotations
 
+import dataclasses
+import json
+import shutil
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import geopandas as gpd
+import numpy as np
 import pandas as pd
+import pyogrio
 import pytest
 from fixtures import write_fixture
 from fixtures.barriers import barrier_end
@@ -26,6 +31,7 @@ from hypothesis import strategies as st
 
 import natseg
 from natseg.attach import contributions
+from natseg.attributes import PSU_ATTRIBUTE_COLUMNS
 from natseg.config import NatsegConfig, load_config
 from natseg.merge import merge_blocks
 from natseg.pipeline import Result
@@ -88,11 +94,120 @@ def test_total_size_preserved_from_buildings(grid_run: Result) -> None:
     assert total == pytest.approx(from_buildings, rel=1e-9)
 
 
-def test_deterministic(grid_run: Result) -> None:
+def test_deterministic(grid_run: Result, tmp_path: Path) -> None:
     again = natseg.run(grid_run.config)
     assert_geodataframe_equal(grid_run.psus, again.psus)
     assert_geodataframe_equal(grid_run.excluded, again.excluded)
     assert grid_run.blocks["psu_id"].equals(again.blocks["psu_id"])
+
+    # The written files agree too. GeoPackages are compared layer by layer:
+    # SQLite pages and gpkg_contents carry write times.
+    out = grid_run.config.run.output_dir
+    grid_run.write()
+    first = tmp_path / "first"
+    shutil.copytree(out, first)
+    again.write()
+    for name in ("psu_attributes.csv", "run_summary.md"):
+        assert (first / name).read_bytes() == (out / name).read_bytes(), name
+
+    def manifest(directory: Path) -> dict[str, Any]:
+        m: dict[str, Any] = json.loads((directory / "run_manifest.json").read_text("utf-8"))
+        del m["started_at"], m["finished_at"]
+        return m
+
+    assert manifest(first) == manifest(out)
+    gpkg = "natseg_output.gpkg"
+    for layer, _ in pyogrio.list_layers(out / gpkg):
+        assert_geodataframe_equal(
+            gpd.read_file(first / gpkg, layer=layer), gpd.read_file(out / gpkg, layer=layer)
+        )
+
+
+def test_grid_town_counts(grid_run: Result) -> None:
+    # One building per populated block, read from `hh` with p = 1 for hh > 0.
+    psus = grid_run.psus
+    assert (psus["n_buildings"] == psus["n_blocks"]).all()
+    assert (psus["n_buildings_filtered"] == psus["n_blocks"]).all()
+    assert (psus["hh_est"] == psus["size_est"]).all()
+
+
+def test_grid_town_geometry_attributes(grid_run: Result) -> None:
+    psus = grid_run.psus
+    excluded_km2 = grid_run.excluded.geometry.area.sum() / 1e6
+    assert psus["area_km2"].sum() + excluded_km2 == pytest.approx(0.36, rel=1e-9)
+    names = set(grid_run.config.boundaries.classes) | {"none"}
+    for js, geom in zip(psus["perim_by_class"], psus.geometry, strict=True):
+        lengths = json.loads(js)
+        assert sum(lengths.values()) == pytest.approx(geom.length, abs=0.01 * len(lengths))
+        assert set(lengths) <= names
+        assert "artificial" not in lengths  # no splits in grid town
+    assert not psus["flag_institution"].any()
+    assert ((psus["polsby_popper"] > 0) & (psus["polsby_popper"] <= 1)).all()
+
+
+def test_grid_town_summary(grid_run: Result) -> None:
+    text = grid_run.summary
+    assert "## Excluded areas" in text
+    assert "| 1 | 1 | 0.0004 | 0 | 0.00 |" in text
+    assert "| Total | 1 | 0.0004 | 0 | 0.00 |" in text
+    assert "dropped inside water polygons" in text
+    assert "ODbL" not in text  # features and buildings are `source: file`
+
+
+def as_float(values: pd.Series) -> list[float]:
+    """Numbers, booleans, or nullable booleans as floats with NaN for missing.
+
+    A nullable boolean column with missing values reads back from the
+    GeoPackage as float64, so both sides go through the same conversion.
+    """
+    return list(values.astype("Float64").to_numpy(dtype=np.float64, na_value=np.nan))
+
+
+def test_grid_town_write(grid_run: Result) -> None:
+    out = grid_run.config.run.output_dir
+    paths = grid_run.write()
+    assert [p.name for p in paths] == [
+        "natseg_output.gpkg",
+        "psu_attributes.csv",
+        "run_summary.md",
+        "run_manifest.json",
+    ]
+    assert all(p.exists() and p.parent == out for p in paths)
+    gpkg, csv, summary, manifest = paths
+    assert {name for name, _ in pyogrio.list_layers(gpkg)} == {
+        "psus",
+        "blocks",
+        "boundaries",
+        "excluded",
+    }
+    layer = gpd.read_file(gpkg, layer="psus")
+    assert list(layer.columns) == [*PSU_ATTRIBUTE_COLUMNS, "geometry"]
+    table = pd.read_csv(csv, dtype={"psu_id": str, "constraint_unit_id": str})
+    assert list(table.columns) == PSU_ATTRIBUTE_COLUMNS
+    for c in PSU_ATTRIBUTE_COLUMNS:
+        if c in ("psu_id", "constraint_unit_id", "flag_size", "perim_by_class"):
+            assert table[c].astype(str).tolist() == layer[c].astype(str).tolist(), c
+        else:
+            assert as_float(table[c]) == pytest.approx(as_float(layer[c]), nan_ok=True), c
+    assert summary.read_text(encoding="utf-8") == grid_run.summary
+    assert json.loads(manifest.read_text(encoding="utf-8")) == grid_run.manifest
+
+
+def test_grid_town_buildings_layer(grid_run: Result, tmp_path: Path) -> None:
+    data = grid_run.config.model_dump()
+    data["run"]["output_dir"] = tmp_path / "out"
+    data["outputs"]["write_buildings_layer"] = True
+    # write() only serializes, so swapping the config needs no rerun.
+    result = dataclasses.replace(grid_run, config=NatsegConfig.model_validate(data))
+    gpkg = result.write()[0]
+    assert "buildings" in {name for name, _ in pyogrio.list_layers(gpkg)}
+    buildings = gpd.read_file(gpkg, layer="buildings")
+    assert len(buildings) == len(grid_run.buildings)
+    blocks = grid_run.blocks
+    psu_of = dict(zip(blocks["block_id"].astype(int), blocks["psu_id"], strict=True))
+    expected = [psu_of[int(b)] for b in buildings["block_id"]]
+    got = buildings["psu_id"].tolist()
+    assert [None if pd.isna(x) else x for x in got] == [None if pd.isna(x) else x for x in expected]
 
 
 def test_grid_town_river_and_major_road_are_borders(grid_run: Result) -> None:
@@ -214,6 +329,11 @@ def test_roadless_rural_end_to_end(tmp_path: Path) -> None:
     assert (r.psus["flag_size"] == "ok").all()
     assert r.psus["flag_artificial"].all()
     assert not r.psus["flag_large_structures"].any()
+    # 0.8 * 37 = 29.6 is below min 30, 0.8 * 38 = 30.4 is not (spec 6.5).
+    sensitive = dict(zip(r.psus["size_est"], r.psus["flag_sensitive"], strict=False))
+    assert sensitive == {37.0: True, 38.0: False}
+    assert all("artificial" in json.loads(js) for js in r.psus["perim_by_class"])
+    assert (r.psus["perim_natural_share"] < 1).all()
     assert len(r.excluded) == 1
     assert_same_run(r, natseg.run(r.config))
 
@@ -224,6 +344,7 @@ def test_footpath_settlement_end_to_end(tmp_path: Path) -> None:
     assert r.psus["size_est"].tolist() == [40.0] * 3
     assert (r.psus["flag_size"] == "ok").all()
     assert not r.psus["flag_artificial"].any()
+    assert not r.psus["flag_sensitive"].any()  # 1.25 * 40 = 50 is not above max 50
     assert len(r.excluded) == 0
     assert_same_run(r, natseg.run(r.config))
 
@@ -262,6 +383,21 @@ def test_scaling_invariance(tmp_path: Path, name: str) -> None:
     flags = ["psu_id", "flag_size", "flag_multipart", "flag_artificial", "flag_large_structures"]
     assert base.psus[flags].equals(double.psus[flags])
     assert (double.psus["size_est"] == 2 * base.psus["size_est"]).all()
+    # Multiplying by 2 is exact, so the household columns scale exactly too.
+    for c in ("hh_est", "hh_est_low", "hh_est_high"):
+        assert (double.psus[c] == 2 * base.psus[c]).all(), c
+    same = [
+        "flag_sensitive",
+        "n_buildings",
+        "n_buildings_filtered",
+        "n_blocks",
+        "area_km2",
+        "perim_by_class",
+        "perim_natural_share",
+        "polsby_popper",
+        "flag_institution",
+    ]
+    assert base.psus[same].equals(double.psus[same])
 
 
 # --------------------------------------------------------------------------
@@ -328,6 +464,19 @@ def test_fixture6_empty_modes(tmp_path: Path, mode: dict[str, str]) -> None:
         assert excluded == {ids["SE"], ids["pond"], ids["corner"]}
         assert len(r.excluded) == 3
         assert all(pd.isna(psu_of[ids[k]]) for k in ("SE", "pond", "corner"))
+        text = r.summary
+        for expected in (
+            "20 loaded, 1 dropped inside water polygons, 1 outside the study area, 18 kept",
+            "580 people",
+            "15.5% unallocated",
+            "11.1% of buildings in zero-population cells",
+            "1 buildings in nodata cells",
+        ):
+            assert expected in text, expected
+        total = next(line for line in text.splitlines() if line.startswith("| Total |"))
+        assert total.startswith("| Total | 3 |")
+        assert total.endswith("| 0 | 0.00 |")
+        assert text.index("## Notes") < text.index("occupancy.persons_per_household")
 
 
 # --------------------------------------------------------------------------

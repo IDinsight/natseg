@@ -304,7 +304,7 @@ def _psu_table(
     limits: Mapping[str, TargetLimits],
     floor_mos: float,
 ) -> gpd.GeoDataFrame:
-    """One row per PSU with the M3 columns (spec 5.7; M5 adds the rest)."""
+    """One row per PSU with the M3 columns (spec 5.7; attributes.describe_psus adds the rest)."""
     sub = blocks.loc[
         blocks["psu_id"].notna().to_numpy(),
         ["psu_id", "constraint_unit_id", "geometry"],
