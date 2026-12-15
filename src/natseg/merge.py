@@ -215,13 +215,12 @@ def merge_blocks(
     s_max = config.boundaries.max_strength
     unit_of_block = blocks["constraint_unit_id"].astype(str)
 
+    # Splitting (stage 4) leaves a block above split_above only when one
+    # building is too large to split (spec 5.4); its PSU is flagged oversize.
     split_above = unit_of_block.map({u: lim.split_above for u, lim in limits.items()})
     n_big = int((blocks["size_est"].to_numpy() > split_above.to_numpy(dtype="float64")).sum())
     if n_big:
-        logger.info(
-            "%d blocks are above split_above; left whole until splitting is implemented (M4)",
-            n_big,
-        )
+        logger.info("%d blocks are above split_above after splitting", n_big)
 
     psu_of: dict[int, str] = {}
     psu_size: dict[str, float] = {}

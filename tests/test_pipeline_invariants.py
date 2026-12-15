@@ -1,4 +1,4 @@
-"""End-to-end runs on the synthetic fixtures: spec 11 invariants and known answers (M3)."""
+"""End-to-end runs on the synthetic fixtures: spec 11 invariants and known answers (M3, M4)."""
 
 from __future__ import annotations
 
@@ -6,17 +6,26 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import geopandas as gpd
 import pandas as pd
 import pytest
 from fixtures import write_fixture
 from fixtures.barriers import barrier_end
 from fixtures.grid_town import grid_town
-from geopandas.testing import assert_geodataframe_equal
-from helpers import block_at, blocks_of, check_invariants, config, local_centroids
+from geopandas.testing import assert_geodataframe_equal, assert_geoseries_equal
+from helpers import (
+    block_at,
+    blocks_of,
+    check_borders,
+    check_invariants,
+    config,
+    local_centroids,
+)
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import natseg
+from natseg.attach import contributions
 from natseg.config import NatsegConfig, load_config
 from natseg.merge import merge_blocks
 from natseg.pipeline import Result
@@ -35,6 +44,7 @@ def run_fixture(
 
 def check(result: Result, merged: Any = None) -> None:
     m = merged or result
+    check_borders(m.blocks, result.borders)
     check_invariants(
         result.units,
         m.blocks,
@@ -175,6 +185,83 @@ def test_barrier_end(tmp_path: Path) -> None:
         assert ids["MS"] in south
         assert ids["MN"] in north
         assert south != north
+
+
+# --------------------------------------------------------------------------
+# fixtures 2 (roadless rural block) and 3 (footpath settlement): splitting (M4)
+# --------------------------------------------------------------------------
+
+
+def total_from_buildings(result: Result) -> float:
+    b = result.buildings
+    assert b["block_id"].notna().all()
+    return float(contributions(b, result.config.target.measure).sum())
+
+
+def assert_same_run(a: Result, b: Result) -> None:
+    assert_geodataframe_equal(a.psus, b.psus)
+    assert_geodataframe_equal(a.excluded, b.excluded)
+    assert_geodataframe_equal(a.blocks, b.blocks)
+    assert_geodataframe_equal(a.borders, b.borders)
+
+
+def test_roadless_rural_end_to_end(tmp_path: Path) -> None:
+    r = run_fixture("roadless_rural", tmp_path)
+    assert total_from_buildings(r) == 300.0
+    assert r.psus["size_est"].sum() + r.excluded["size_est"].sum() == pytest.approx(300.0)
+    assert len(r.psus) == 8
+    assert sorted(r.psus["size_est"]) == [37.0] * 4 + [38.0] * 4
+    assert (r.psus["flag_size"] == "ok").all()
+    assert r.psus["flag_artificial"].all()
+    assert not r.psus["flag_large_structures"].any()
+    assert len(r.excluded) == 1
+    assert_same_run(r, natseg.run(r.config))
+
+
+def test_footpath_settlement_end_to_end(tmp_path: Path) -> None:
+    r = run_fixture("footpath_settlement", tmp_path)
+    assert total_from_buildings(r) == 120.0
+    assert r.psus["size_est"].tolist() == [40.0] * 3
+    assert (r.psus["flag_size"] == "ok").all()
+    assert not r.psus["flag_artificial"].any()
+    assert len(r.excluded) == 0
+    assert_same_run(r, natseg.run(r.config))
+
+
+@pytest.mark.parametrize("name", ["roadless_rural", "footpath_settlement"])
+def test_scaling_invariance(tmp_path: Path, name: str) -> None:
+    """Doubling every building's size and every target gives the same PSUs (spec 11).
+
+    Factor 2 so float arithmetic scales exactly: multiplying by a power of
+    two is exact, so every sum and comparison scales with it.
+    """
+    base = run_fixture(name, tmp_path / "base")
+    config_path = write_fixture(
+        name,
+        tmp_path / "double",
+        {
+            "target": {"size": 80, "min": 60, "max": 100, "split_above": 160},
+            "empty_blocks": {"below": 1.0},
+        },
+    )
+    path = tmp_path / "double" / "buildings.gpkg"
+    buildings = gpd.read_file(path)
+    buildings["hh"] = buildings["hh"] * 2
+    buildings.to_file(path, engine="pyogrio")
+    double = natseg.run(load_config(config_path))
+    check(double)
+
+    a = base.blocks.sort_values("block_id").reset_index(drop=True)
+    b = double.blocks.sort_values("block_id").reset_index(drop=True)
+    assert a["block_id"].tolist() == b["block_id"].tolist()
+    assert_geoseries_equal(a.geometry, b.geometry)
+    assert a["psu_id"].equals(b["psu_id"])
+    assert (b["size_est"] == 2 * a["size_est"]).all()
+    rows = ["block_id", "neighbor_id", "boundary_class"]
+    assert base.borders[rows].equals(double.borders[rows])
+    flags = ["psu_id", "flag_size", "flag_multipart", "flag_artificial", "flag_large_structures"]
+    assert base.psus[flags].equals(double.psus[flags])
+    assert (double.psus["size_est"] == 2 * base.psus["size_est"]).all()
 
 
 # --------------------------------------------------------------------------

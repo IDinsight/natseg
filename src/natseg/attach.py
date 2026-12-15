@@ -14,6 +14,7 @@ from typing import Literal
 
 import geopandas as gpd
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 import shapely
 
@@ -150,6 +151,22 @@ def column_occupancy(
     return out, n_missing
 
 
+def contributions(
+    buildings: pd.DataFrame, measure: Literal["households", "buildings"]
+) -> npt.NDArray[np.float64]:
+    """Each building's share of its block's size (spec 6.2): p_i * y_i, or p_i
+    under ``measure: buildings``. In compound mode the compound's values sit on
+    its largest building and the others contribute 0 (spec 6.6).
+
+    The one place this rule lives; block sizes, splitting, and the
+    large-structures flag all use it.
+    """
+    p = buildings["p_residential"].to_numpy(dtype=np.float64)
+    if measure == "households":
+        return np.asarray(p * buildings["hh_per_building"].to_numpy(dtype=np.float64))
+    return p
+
+
 def attach_occupancy(
     buildings: gpd.GeoDataFrame,
     blocks: gpd.GeoDataFrame,
@@ -173,12 +190,9 @@ def attach_occupancy(
     if n_unassigned:
         logger.info("%d buildings are in no block", n_unassigned)
 
-    p = buildings["p_residential"].to_numpy(dtype=np.float64)
-    if measure == "households":
-        contribution = p * buildings["hh_per_building"].to_numpy(dtype=np.float64)
-    else:
-        contribution = p
-    size = pd.Series(contribution, index=buildings.index).groupby(block_id).sum()
+    size = (
+        pd.Series(contributions(buildings, measure), index=buildings.index).groupby(block_id).sum()
+    )
 
     out_buildings = buildings.copy()
     out_buildings["block_id"] = block_id

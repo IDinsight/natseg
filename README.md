@@ -9,10 +9,11 @@ administrative units, strata, or enumeration areas supplied as constraints. Wher
 no visible feature exists, natseg falls back to an artificial border and flags
 the PSU.
 
-**Status:** early development (milestone M3, greedy partition). The pipeline
-builds atomic blocks, estimates building occupancy, and merges blocks into
-PSUs; splitting oversized blocks (M4) and the full PSU attribute table and
-outputs (M5) are still to come. See [the spec](docs/spec.md) for the full
+**Status:** early development (milestone M4, splitting). The pipeline
+builds atomic blocks, estimates building occupancy, splits oversized blocks
+(along footpaths and streams where it can, with flagged artificial borders
+where it cannot), and merges blocks into PSUs; the full PSU attribute table
+and outputs (M5) are still to come. See [the spec](docs/spec.md) for the full
 design and milestone plan.
 
 ## Install (development)
@@ -33,7 +34,7 @@ uv run natseg occupancy configs/avrugo.yaml  # estimate households per building
 
 `natseg run` writes `natseg_output.gpkg` to `run.output_dir` with layers `psus`
 (`psu_id`, `constraint_unit_id`, `size_est`, `mos`, `flag_size`,
-`flag_multipart`), `blocks` (with each block's `psu_id` or `excluded_id`), and
+`flag_multipart`, `flag_artificial`, `flag_large_structures`), `blocks` (with each block's `psu_id` or `excluded_id`), and
 `excluded` when any empty land is excluded. `natseg blocks` writes the same
 file with layers `blocks` and `boundaries`, and `natseg occupancy` with one
 `buildings` layer carrying `p_residential` and `hh_per_building`. All three

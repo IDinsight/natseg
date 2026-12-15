@@ -167,25 +167,36 @@ def merge_slivers(
         area[sliver] = 0.0
 
 
-def _unit_faces(
-    unit_geom: shapely.Geometry,
+def polygonize_faces(
+    area: shapely.Geometry,
     lines: gpd.GeoDataFrame,
     rank: dict[str, int],
+    boundary: npt.NDArray[np.object_] | None = None,
 ) -> tuple[npt.NDArray[np.object_], npt.NDArray[np.object_], pd.DataFrame]:
-    """Polygonize one unit; return faces, edges, and the edge-side table."""
-    cand_idx = lines.sindex.query(unit_geom, predicate="intersects")
+    """Polygonize ``lines`` inside ``area``; return faces, edges, and the edge-side table.
+
+    ``boundary`` is the linework of the area's outline, noded together with
+    ``lines``. Default ``[shapely.boundary(area)]`` (M1: a constraint unit).
+    M4 passes a block's border-row geometries instead: ``union_all`` keeps
+    every input endpoint as a node, so each outline edge then lies on exactly
+    one of the block's border rows and can inherit its class and neighbour.
+
+    ``sides`` has one row per (edge, side): ``edge``, ``face``, ``neighbor``
+    (Int64, null on the outline), ``boundary_class`` (null where the edge lies
+    on no line), ``length_m``.
+    """
+    outline = boundary if boundary is not None else np.array([shapely.boundary(area)])
+    cand_idx = lines.sindex.query(area, predicate="intersects")
     cand = geom_array(lines)[cand_idx]
-    # Lines are not pre-clipped to the unit: a clipped end lies on the unit
-    # boundary only to within float error and would not node with it. The
-    # union nodes the lines and the unit boundary exactly instead.
-    edges = shapely.get_parts(
-        shapely.union_all(np.concatenate([cand, [shapely.boundary(unit_geom)]]))
-    )
+    # Lines are not pre-clipped to the area: a clipped end lies on the
+    # outline only to within float error and would not node with it. The
+    # union nodes the lines and the outline exactly instead.
+    edges = shapely.get_parts(shapely.union_all(np.concatenate([cand, outline])))
     faces = shapely.get_parts(shapely.polygonize(edges))
-    # Every face lies wholly inside or outside the unit (its boundary is in
-    # the edge set); keep the inside ones. Faces in unit holes are outside.
-    shapely.prepare(unit_geom)
-    faces = faces[shapely.within(shapely.point_on_surface(faces), unit_geom)]
+    # Every face lies wholly inside or outside the area (its boundary is in
+    # the edge set); keep the inside ones. Faces in holes are outside.
+    shapely.prepare(area)
+    faces = faces[shapely.within(shapely.point_on_surface(faces), area)]
 
     # Which faces each edge bounds. Exact: polygonize builds face rings from
     # the edges' own coordinates, so an edge is covered by the boundary of
@@ -260,7 +271,7 @@ def build_blocks(
     n_units = len(units)
     for i in range(n_units):
         unit_id = units["constraint_unit_id"].iloc[i]
-        faces, edges, sides = _unit_faces(units.geometry.iloc[i], block_lines, rank)
+        faces, edges, sides = polygonize_faces(units.geometry.iloc[i], block_lines, rank)
         cls = sides["boundary_class"]
         # A null class (unit edge with no feature) is not a barrier.
         sides["barrier"] = cls.map(barrier_of).fillna(False).astype(bool)

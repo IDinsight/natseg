@@ -4,8 +4,10 @@ M1 runs the stages up to atomic blocks (read inputs, choose the CRS, prepare
 features, build blocks). M2 adds the occupancy step on its own
 (``run_occupancy``, for ``natseg occupancy``). M3 adds :func:`run`, the full
 pipeline up to PSUs: blocks, occupancy attached to blocks, then empty-block
-handling and greedy merging (``natseg.merge``). Splitting comes in M4, the
-full attribute table and outputs in M5.
+handling and greedy merging (``natseg.merge``). M4 adds splitting oversized
+blocks (stage 4, ``natseg.split``) and the two flags it produces
+(``natseg.attributes``), run on in-memory inputs by :func:`build_psus`. The
+full attribute table and outputs come in M5.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ import geopandas as gpd
 import pandas as pd
 import pyproj
 
-from natseg import attach, merge, occupancy
+from natseg import attach, attributes, merge, occupancy, split
 from natseg.blocks import Blocks, build_blocks, prepare_units
 from natseg.config import NatsegConfig
 from natseg.crs import select_crs, to_crs
@@ -246,8 +248,49 @@ def _summary(
 
 
 # --------------------------------------------------------------------------
-# Full run (M3)
+# Full run (M3, M4)
 # --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Psus:
+    """Output of :func:`build_psus`, all in the blocks' CRS."""
+
+    blocks: gpd.GeoDataFrame  # split blocks + size_est, psu_id, excluded_id
+    borders: gpd.GeoDataFrame  # border records after splitting
+    buildings: gpd.GeoDataFrame  # + block_id (after splitting)
+    psus: gpd.GeoDataFrame  # merge.PSU_COLUMNS + attributes.FLAG_COLUMNS
+    excluded: gpd.GeoDataFrame
+
+
+def build_psus(
+    units: gpd.GeoDataFrame,
+    blocks: gpd.GeoDataFrame,
+    borders: gpd.GeoDataFrame,
+    lines: gpd.GeoDataFrame,
+    buildings: gpd.GeoDataFrame,
+    cfg: NatsegConfig,
+) -> Psus:
+    """Stages 3 to 5 and the M4 flags on in-memory inputs (no file access).
+
+    ``blocks`` and ``borders`` are M1's, ``lines`` the prepared feature lines
+    of every class, ``buildings`` carry their occupancy columns.
+    """
+    measure = cfg.target.measure
+    assigned, sized = attach.attach_occupancy(buildings, blocks, measure)
+    cut = split.split_oversized(sized, borders, assigned, lines, units, cfg)
+    # Re-assign buildings to the split blocks with the M2 rule (see
+    # split.split_oversized), which also sets the final block sizes.
+    assigned, sized = attach.attach_occupancy(buildings, cut.blocks, measure)
+    merged = merge.merge_blocks(sized, cut.borders, units, cfg)
+    psus = attributes.add_flags(merged.psus, merged.blocks, cut.borders, assigned, measure)
+    return Psus(
+        blocks=merged.blocks,
+        borders=cut.borders,
+        buildings=assigned,
+        psus=psus,
+        excluded=merged.excluded,
+    )
 
 
 @dataclass(frozen=True)
@@ -257,9 +300,9 @@ class Result:
     config: NatsegConfig
     crs: pyproj.CRS
     units: gpd.GeoDataFrame
-    blocks: gpd.GeoDataFrame  # + size_est, psu_id, excluded_id
-    borders: gpd.GeoDataFrame  # M1 border records (M5 needs them for perimeters)
-    buildings: gpd.GeoDataFrame  # + block_id
+    blocks: gpd.GeoDataFrame  # split blocks + size_est, psu_id, excluded_id
+    borders: gpd.GeoDataFrame  # border records after splitting (M5 needs them for perimeters)
+    buildings: gpd.GeoDataFrame  # + block_id (after splitting)
     psus: gpd.GeoDataFrame
     excluded: gpd.GeoDataFrame
     occupancy: OccupancySummary
@@ -279,25 +322,29 @@ class Result:
 
 
 def run(cfg: NatsegConfig) -> Result:
-    """Run the pipeline from inputs to PSUs (stages 1-3 and 5; splitting comes in M4).
+    """Run the pipeline from inputs to PSUs (stages 1 to 5).
 
     The study area and features are read twice (once for blocks, once for
     occupancy). That costs little and keeps the M1 and M2 steps unchanged.
     """
     blocks_run = run_blocks(cfg)
     occ = run_occupancy(cfg)
-    buildings, blocks = attach.attach_occupancy(
-        occ.buildings, blocks_run.blocks.blocks, cfg.target.measure
+    out = build_psus(
+        blocks_run.units,
+        blocks_run.blocks.blocks,
+        blocks_run.blocks.borders,
+        blocks_run.features.lines,
+        occ.buildings,
+        cfg,
     )
-    merged = merge.merge_blocks(blocks, blocks_run.blocks.borders, blocks_run.units, cfg)
     return Result(
         config=cfg,
         crs=blocks_run.crs,
         units=blocks_run.units,
-        blocks=merged.blocks,
-        borders=blocks_run.blocks.borders,
-        buildings=buildings,
-        psus=merged.psus,
-        excluded=merged.excluded,
+        blocks=out.blocks,
+        borders=out.borders,
+        buildings=out.buildings,
+        psus=out.psus,
+        excluded=out.excluded,
         occupancy=occ.summary,
     )

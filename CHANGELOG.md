@@ -1,5 +1,24 @@
 # Changelog
 
+## M4 Splitting (2026-12-15)
+
+- `natseg.split` (stage 4): blocks above `split_above` are re-polygonized
+  with the held-back lower-class features, kept when that lowers the
+  largest piece; pieces still above go to recursive bisection on estimated
+  size with dissolved Voronoi borders classed `artificial`; multipart
+  pieces become separate blocks; a single building too large to split is
+  left oversize.
+- Border records are updated for every split (inherited outer classes and
+  barriers, mirrored on neighbours), and buildings are re-assigned to the
+  split blocks.
+- `psus` gains `flag_artificial` and `flag_large_structures`
+  (`natseg.attributes.add_flags`).
+- `pipeline.build_psus` runs stages 3 to 5 on in-memory inputs.
+- Fixtures 2 (roadless rural block) and 3 (footpath settlement); split,
+  flag, scaling, invariant, and determinism tests.
+- Design decisions in `docs/decisions.md` under M4.
+- Still to come in M5: as listed in the M3 entry.
+
 ## M3 Greedy partition (2026-12-15)
 
 - `natseg.graph`: the per-unit dual graph built from M1's border records

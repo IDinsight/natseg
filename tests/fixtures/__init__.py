@@ -86,6 +86,7 @@ def _builders() -> dict[str, Callable[[], Fixture]]:
     from fixtures.dirty_topology import clean_topology, dirty_topology
     from fixtures.grid_town import grid_town
     from fixtures.mixed_footprints import mixed_footprints
+    from fixtures.splitting import footpath_settlement, roadless_rural
 
     return {
         "grid_town": grid_town,
@@ -94,6 +95,8 @@ def _builders() -> dict[str, Callable[[], Fixture]]:
         "mixed_footprints": mixed_footprints,
         "island": island,
         "barrier_end": barrier_end,
+        "roadless_rural": roadless_rural,
+        "footpath_settlement": footpath_settlement,
     }
 
 

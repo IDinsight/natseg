@@ -162,9 +162,11 @@ entry says what was chosen and why.
    `excluded_id`, `constraint_unit_id`, `size_est`), replacing any existing
    file. PSU sequence numbers follow each PSU's lowest block id within its
    unit, `empty` PSUs included; `excluded_id` counts from 1 across the run.
-8. **Oversized blocks stay whole until M4.** A block above `split_above` is an
-   ordinary node; its PSU is flagged `oversize`, and the run logs how many
-   there are.
+8. **Oversized blocks are ordinary nodes.** In M3 a block above
+   `split_above` stayed whole. Since M4 such blocks are split first (stage
+   4, see M4 below); one still above `split_above` after splitting (a
+   single building too large to split) is an ordinary node, its PSU is
+   flagged `oversize`, and the run logs how many there are.
 9. **Rows sharing a `constraint_unit_id` are one unit.** When the
    constraint layer has several rows with the same id, their blocks are
    partitioned together and their PSUs numbered in one sequence, in order of
@@ -177,3 +179,41 @@ entry says what was chosen and why.
     PSU's `size_est` and decides its `flag_size`. `fsum` does not depend on
     the order nodes merged in, so a PSU that greedy treated as reaching `min`
     is never reported (and flagged) one ulp below it.
+
+## M4
+
+1. **Natural sub-features** are the prepared lines weaker than
+   `block_feature_min_class` (the ones M1 holds back), used together in one
+   re-polygonization of the block. Slivers merge as in M1. The result is
+   kept when its largest piece is strictly smaller than the block, with
+   pieces sized by the buildings' representative points.
+2. **Bisection.** Sites are the distinct representative points of the
+   block's buildings, zero-weight ones included, weighted by `p_i * y_i` (or
+   `p_i`). Each cut is along the longer side of the sites' bounding box (x on
+   ties), splits k into `k // 2` and the rest, and aims the first part at
+   that share of the weight; the cut nearest the target wins (the earlier
+   cut on ties), and a cut must leave positive weight on both sides.
+   Bisection stops at k = 1 or when fewer than two sites carry weight. Step 2
+   runs once; a piece still above `split_above` stays.
+3. **Voronoi borders.** The diagram covers the block's bounding box grown by
+   its longest side. Cells are dissolved per group and their outlines
+   polygonized with the block's border; each resulting face is a block, so
+   a group in several parts gives several blocks (spec 5.4), and parts with
+   no buildings go to empty-block handling. Unlike step 1, step 2 does not
+   merge slivers: small pieces would otherwise rejoin groups that bisection
+   separated (in dense areas a one-group Voronoi cell can be below
+   `min_block_area_m2`), leaving blocks above `split_above` that no single
+   building explains.
+4. **Border records and ids.** A piece's border on its parent's outline
+   inherits the parent row's class, barrier status, and neighbour, and the
+   neighbour gets matching rows. New blocks get ids after the largest M1 id,
+   consecutive, in order of the parent's id.
+5. **Buildings are re-assigned after splitting** with the M2 rule (the
+   `attach_occupancy` step runs again), so a building on a split block's
+   outline can move to the neighbour with the lower id. Sizes computed during
+   splitting only decide the splits.
+6. **M4 flags.** `flag_artificial`: the PSU's perimeter includes an
+   `artificial` border (one whose other side is another PSU or excluded
+   land). `flag_large_structures`: spec 5.7's rule, largest building at least
+   half of a positive `size_est`. Both are added to `psus` by
+   `natseg.attributes.add_flags`; M5 builds the rest of the table.

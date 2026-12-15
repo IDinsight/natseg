@@ -221,6 +221,8 @@ def test_run_grid_town(tmp_path: Path) -> None:
         "mos",
         "flag_size",
         "flag_multipart",
+        "flag_artificial",
+        "flag_large_structures",
         "geometry",
     ]
     assert f"Wrote {len(psus)} PSUs in 2 constraint units to {out}" in result.output
@@ -228,6 +230,18 @@ def test_run_grid_town(tmp_path: Path) -> None:
     assert "Excluded 1 empty areas (layer `excluded`)." in result.output
     blocks = gpd.read_file(out, layer="blocks")
     assert {"size_est", "psu_id", "excluded_id"} <= set(blocks.columns)
+
+
+def test_run_roadless_rural(tmp_path: Path) -> None:
+    config = write_fixture("roadless_rural", tmp_path)
+    result = runner.invoke(app, ["run", str(config)])
+    assert result.exit_code == 0, result.output
+    out = tmp_path / "out" / "natseg_output.gpkg"
+    assert f"Wrote 8 PSUs in 1 constraint units to {out}" in result.output
+    assert "Excluded 1 empty areas" in result.output
+    assert {name for name, _ in pyogrio.list_layers(out)} == {"psus", "blocks", "excluded"}
+    psus = gpd.read_file(out, layer="psus")
+    assert psus["flag_artificial"].all()
 
 
 def test_run_isolated_keep_has_no_excluded_layer(tmp_path: Path) -> None:

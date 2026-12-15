@@ -1,9 +1,9 @@
-"""Helpers for the M3 partition tests: hand-built graphs, in-memory blocks, invariants."""
+"""Test helpers: hand-built graphs, in-memory blocks and pipeline runs, invariant checks."""
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 import geopandas as gpd
@@ -11,12 +11,13 @@ import networkx as nx
 import pandas as pd
 import pytest
 import shapely
-from fixtures import X0, Y0, Fixture
+from fixtures import X0, Y0, Fixture, polygons
 
 from natseg.blocks import build_blocks, prepare_units
 from natseg.config import BoundariesConfig, NatsegConfig, TargetLimits
 from natseg.features import prepare_features
 from natseg.graph import DualGraph
+from natseg.pipeline import Psus, build_psus
 
 LIMITS = TargetLimits()  # size 40, min 30, max 50, split_above 80
 
@@ -60,15 +61,44 @@ def dual_graph(
     )
 
 
-def blocks_of(
+def blocks_and_lines(
     fx: Fixture, boundaries: BoundariesConfig | None = None
-) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame, gpd.GeoDataFrame]:
-    """(units, blocks, borders) for a fixture, built in memory (no occupancy)."""
+) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame, gpd.GeoDataFrame, gpd.GeoDataFrame]:
+    """(units, blocks, borders, prepared lines) for a fixture, built in memory."""
     cfg = boundaries or BoundariesConfig()
     units = prepare_units(fx.study_area, fx.constraint_units, None)
     prepared = prepare_features(fx.features, fx.study_area, cfg)
     out = build_blocks(units, prepared.lines, cfg)
-    return units, out.blocks, out.borders
+    return units, out.blocks, out.borders, prepared.lines
+
+
+def blocks_of(
+    fx: Fixture, boundaries: BoundariesConfig | None = None
+) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame, gpd.GeoDataFrame]:
+    """(units, blocks, borders) for a fixture, built in memory (no occupancy)."""
+    units, blocks, borders, _ = blocks_and_lines(fx, boundaries)
+    return units, blocks, borders
+
+
+def buildings_at(
+    points: Sequence[tuple[float, float]], weights: Sequence[float]
+) -> gpd.GeoDataFrame:
+    """2 x 2 m buildings centred on local points, with occupancy columns set directly.
+
+    ``p_residential`` is 1, so each building contributes its weight under
+    ``measure: households``.
+    """
+    return polygons(
+        [shapely.box(x - 1, y - 1, x + 1, y + 1) for x, y in points],
+        p_residential=[1.0] * len(points),
+        hh_per_building=[float(w) for w in weights],
+    )
+
+
+def in_memory(fx: Fixture, buildings: gpd.GeoDataFrame, cfg: NatsegConfig) -> Psus:
+    """Stages 2 to 5 on a fixture's geometry and the given buildings, without files."""
+    units, blocks, borders, lines = blocks_and_lines(fx, cfg.boundaries)
+    return build_psus(units, blocks, borders, lines, buildings, cfg)
 
 
 def block_at(blocks: gpd.GeoDataFrame, x: float, y: float) -> int:
@@ -157,3 +187,47 @@ def check_invariants(
     total = float(blocks["size_est"].sum())
     out = float(psus["size_est"].sum()) + float(excluded["size_est"].sum())
     assert out == pytest.approx(total, rel=1e-9, abs=1e-9)
+
+
+def check_borders(blocks: gpd.GeoDataFrame, borders: gpd.GeoDataFrame) -> None:
+    """Assert the border records are consistent with the blocks (M1 format, kept by M4)."""
+    unit_of = dict(
+        zip(blocks["block_id"].astype(int), blocks["constraint_unit_id"].astype(str), strict=True)
+    )
+    own = borders["block_id"].astype(int).to_numpy()
+    row_unit = borders["constraint_unit_id"].astype(str).to_numpy()
+    assert all(b in unit_of and unit_of[b] == u for b, u in zip(own, row_unit, strict=True))
+    inner = borders.loc[borders["neighbor_id"].notna().to_numpy()]
+    a = inner["block_id"].astype(int).to_numpy()
+    b = inner["neighbor_id"].astype(int).to_numpy()
+    # Every neighbour is a block of the same unit, never the block itself.
+    assert all(
+        int(x) in unit_of and unit_of[int(x)] == unit_of[int(y)] for x, y in zip(b, a, strict=True)
+    )
+    assert (a != b).all()
+    # Internal rows always have a class (graph.build_graph relies on it).
+    assert inner["boundary_class"].notna().all()
+
+    # A block's rows cover its whole outline.
+    summed = borders.groupby("block_id")["length_m"].sum()
+    for bid, geom in zip(blocks["block_id"].astype(int), blocks.geometry, strict=True):
+        assert summed.get(bid, 0.0) == pytest.approx(geom.length, rel=1e-9), bid
+
+    # Every internal segment is recorded from both sides, with the same classes.
+    pairs = (
+        pd.DataFrame(
+            {
+                "a": a,
+                "b": b,
+                "cls": inner["boundary_class"].to_numpy(),
+                "len": inner["length_m"].to_numpy(),
+            }
+        )
+        .groupby(["a", "b"])
+        .agg(length=("len", "sum"), classes=("cls", frozenset))
+    )
+    length = dict(zip(pairs.index, pairs["length"], strict=True))
+    kinds = dict(zip(pairs.index, pairs["classes"], strict=True))
+    for (x, y), n in length.items():
+        assert length[(y, x)] == pytest.approx(n, rel=1e-9), (x, y)
+        assert kinds[(y, x)] == kinds[(x, y)], (x, y)
