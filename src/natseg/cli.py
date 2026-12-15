@@ -1,7 +1,7 @@
 """Command-line interface (spec Section 9).
 
-M0 provides the full command set. `validate` works; the other commands check
-the config and then report which milestone will implement them.
+`validate` and `blocks` work. The other commands check the config and then
+report which milestone will implement them.
 """
 
 from __future__ import annotations
@@ -15,6 +15,8 @@ from pydantic import ValidationError
 
 from natseg import __version__
 from natseg.config import ConfigError, NatsegConfig, load_config
+from natseg.io import OUTPUT_GPKG, InputError, write_layers
+from natseg.pipeline import run_blocks
 
 logger = logging.getLogger("natseg")
 
@@ -100,8 +102,20 @@ def run(config: ConfigArg) -> None:
 @app.command()
 def blocks(config: ConfigArg) -> None:
     """Stop after building atomic blocks, for inspection in QGIS."""
-    _load(config)
-    _not_implemented("blocks", "M1")
+    cfg = _load(config)
+    try:
+        result = run_blocks(cfg)
+    except InputError as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise typer.Exit(code=1) from e
+    # The boundaries layer shows every classified line used, including the
+    # classes held back for splitting, clipped back to the study area (the
+    # prepared lines extend past it by the clip buffer).
+    boundaries = result.features.lines.clip(result.study_area.union_all())
+    path = cfg.run.output_dir / OUTPUT_GPKG
+    write_layers(path, {"blocks": result.blocks.blocks, "boundaries": boundaries})
+    n_units = result.units["constraint_unit_id"].nunique()
+    typer.echo(f"Wrote {len(result.blocks.blocks)} blocks in {n_units} constraint units to {path}")
 
 
 @app.command()

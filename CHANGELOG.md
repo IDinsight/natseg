@@ -1,5 +1,22 @@
 # Changelog
 
+## M1 Blocks (2026-12-15)
+
+- `natseg blocks CONFIG.yaml` reads the study area, constraint units, and a local
+  features file, builds atomic blocks, and writes `natseg_output.gpkg` with
+  `blocks` and `boundaries` layers.
+- `natseg.crs`: UTM zone of the study-area centroid, or `run.crs`.
+- `natseg.features`: Section 8 default OSM tag map (or a custom YAML map),
+  invisible and lifecycle-tagged features dropped, water polygons kept, lines
+  clipped, endpoints snapped, intersections noded, duplicates dissolved, short
+  dangles removed.
+- `natseg.blocks`: constraint units prepared and clipped, per-unit
+  polygonization, sliver merging that never crosses a barrier, and per-segment
+  border records (class, strength, barrier, neighbor) for M3 and M5.
+- Synthetic fixtures 1 (grid town) and 5 (dirty topology), with unit, property
+  (`hypothesis`), and CLI tests.
+- Design decisions in `docs/decisions.md` under M1.
+
 ## M0 Scaffold (2026-12-15)
 
 - Package layout from spec Section 7, with uv, Python 3.11+, Apache-2.0 licence.

@@ -1,0 +1,84 @@
+"""Synthetic fixtures generated in code (spec Section 11). No binary files.
+
+All fixtures are in EPSG:32632 with local coordinates offset to near
+(500000, 830000), so ``run.crs: auto`` picks the same UTM zone and
+reprojection is a no-op.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import geopandas as gpd
+import yaml
+from shapely import affinity
+from shapely.geometry.base import BaseGeometry
+
+CRS = "EPSG:32632"
+X0, Y0 = 500_000.0, 830_000.0
+
+# OSM tag columns every fixture features layer carries.
+TAG_COLUMNS = ("highway", "railway", "waterway", "natural", "tunnel", "covered", "amenity")
+
+
+class Fixture(NamedTuple):
+    study_area: gpd.GeoDataFrame
+    constraint_units: gpd.GeoDataFrame | None
+    features: gpd.GeoDataFrame
+
+
+def shift(geom: BaseGeometry) -> BaseGeometry:
+    """Move a geometry from local coordinates to the fixture's UTM position."""
+    return affinity.translate(geom, X0, Y0)
+
+
+def polygons(geoms: Sequence[BaseGeometry], **columns: Sequence[Any]) -> gpd.GeoDataFrame:
+    """A GeoDataFrame from local-coordinate geometries, shifted into place."""
+    return gpd.GeoDataFrame(dict(columns), geometry=[shift(g) for g in geoms], crs=CRS)
+
+
+def features_frame(rows: Sequence[tuple[BaseGeometry, dict[str, str]]]) -> gpd.GeoDataFrame:
+    """A features layer from (local geometry, tags) rows; missing tags are null."""
+    data = {col: [tags.get(col) for _, tags in rows] for col in TAG_COLUMNS}
+    return gpd.GeoDataFrame(data, geometry=[shift(g) for g, _ in rows], crs=CRS)
+
+
+def _builders() -> dict[str, Callable[[], Fixture]]:
+    # Imported here to avoid a circular import (the modules import Fixture).
+    from fixtures.dirty_topology import clean_topology, dirty_topology
+    from fixtures.grid_town import grid_town
+
+    return {
+        "grid_town": grid_town,
+        "dirty_topology": dirty_topology,
+        "clean_topology": clean_topology,
+    }
+
+
+def write_fixture(name: str, directory: Path) -> Path:
+    """Write a fixture's layers as GeoPackages plus a config.yaml; return the config path."""
+    fixture = _builders()[name]()
+    directory.mkdir(parents=True, exist_ok=True)
+    inputs: dict[str, Any] = {}
+
+    study_area = directory / "study_area.gpkg"
+    fixture.study_area.to_file(study_area, engine="pyogrio")
+    inputs["study_area"] = str(study_area)
+    if fixture.constraint_units is not None:
+        units = directory / "constraint_units.gpkg"
+        fixture.constraint_units.to_file(units, engine="pyogrio")
+        inputs["constraint_units"] = str(units)
+    features = directory / "features.gpkg"
+    fixture.features.to_file(features, engine="pyogrio")
+    inputs["features"] = {"source": "file", "path": str(features)}
+
+    config = {
+        "run": {"name": name, "output_dir": str(directory / "out")},
+        "inputs": inputs,
+        "occupancy": {"persons_per_household": 5},
+    }
+    path = directory / "config.yaml"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    return path

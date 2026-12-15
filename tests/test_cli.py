@@ -6,7 +6,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import geopandas as gpd
+import pyogrio
 import pytest
+import yaml
+from fixtures import write_fixture
 from typer.testing import CliRunner
 
 from natseg import __version__
@@ -59,7 +63,7 @@ def test_validate_missing_config(tmp_path: Path) -> None:
     assert "not found" in result.output
 
 
-@pytest.mark.parametrize("command", ["run", "blocks", "occupancy", "calibrate", "fetch"])
+@pytest.mark.parametrize("command", ["run", "occupancy", "calibrate", "fetch"])
 def test_unimplemented_commands(
     command: str, minimal: dict[str, Any], write_yaml: WriteYaml
 ) -> None:
@@ -86,3 +90,34 @@ def test_logging_flags(flag: str, minimal: dict[str, Any], write_yaml: WriteYaml
 def test_verbose_and_quiet_conflict(minimal: dict[str, Any], write_yaml: WriteYaml) -> None:
     result = runner.invoke(app, ["-v", "-q", "validate", str(write_yaml(minimal))])
     assert result.exit_code != 0
+
+
+def test_blocks_grid_town(tmp_path: Path) -> None:
+    config = write_fixture("grid_town", tmp_path)
+    result = runner.invoke(app, ["blocks", str(config)])
+    assert result.exit_code == 0, result.output
+    out = tmp_path / "out" / "natseg_output.gpkg"
+    assert f"Wrote 50 blocks in 2 constraint units to {out}" in result.output
+    assert {name for name, _ in pyogrio.list_layers(out)} == {"blocks", "boundaries"}
+    assert len(gpd.read_file(out, layer="blocks")) == 50
+    # A second run replaces the file instead of failing or appending.
+    result = runner.invoke(app, ["blocks", str(config)])
+    assert result.exit_code == 0, result.output
+    assert len(gpd.read_file(out, layer="blocks")) == 50
+
+
+def test_blocks_osm_without_path(tmp_path: Path) -> None:
+    config = write_fixture("grid_town", tmp_path)
+    data = yaml.safe_load(config.read_text(encoding="utf-8"))
+    data["inputs"]["features"] = {"source": "osm", "path": None}
+    config.write_text(yaml.safe_dump(data), encoding="utf-8")
+    result = runner.invoke(app, ["blocks", str(config)])
+    assert result.exit_code == 1
+    assert "fetching OSM data is not implemented yet" in result.output
+
+
+def test_blocks_missing_study_area(minimal: dict[str, Any], write_yaml: WriteYaml) -> None:
+    result = runner.invoke(app, ["blocks", str(write_yaml(minimal))])
+    assert result.exit_code == 1
+    assert "Error:" in result.output
+    assert "study_area.gpkg" in result.output
