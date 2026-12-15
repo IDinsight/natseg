@@ -9,8 +9,8 @@ administrative units, strata, or enumeration areas supplied as constraints. Wher
 no visible feature exists, natseg falls back to an artificial border and flags
 the PSU.
 
-**Status:** early development (milestone M1, blocks). The config schema and CLI
-exist, and the pipeline runs as far as atomic blocks. See [the spec](docs/spec.md)
+**Status:** early development (milestone M2, occupancy). The config schema and
+CLI exist; the pipeline builds atomic blocks and estimates building occupancy. See [the spec](docs/spec.md)
 for the full design and milestone plan.
 
 ## Install (development)
@@ -25,12 +25,17 @@ uv run natseg --help
 ```
 uv run natseg validate configs/avrugo.yaml   # check a config and its input files
 uv run natseg blocks configs/avrugo.yaml     # build atomic blocks for inspection in QGIS
+uv run natseg occupancy configs/avrugo.yaml  # estimate households per building
 ```
 
 `natseg blocks` writes `natseg_output.gpkg` (layers `blocks` and `boundaries`) to
-`run.output_dir`. It needs boundary features in a local file
-(`inputs.features.path`); fetching from OSM is not implemented yet. `run`,
-`occupancy`, `calibrate`, and `fetch` are defined but not yet implemented.
+`run.output_dir`. `natseg occupancy` writes the same file with one `buildings`
+layer carrying `p_residential` and `hh_per_building`. Both need local files for
+boundary features (`inputs.features.path`), and `occupancy` also for buildings
+(`inputs.buildings.path`) and, with the default model, the population raster
+(`inputs.population_raster`); fetching from OSM, Google, or WorldPop is not
+implemented yet. `run`, `calibrate`, and `fetch` are defined but not yet
+implemented.
 
 ## Data
 

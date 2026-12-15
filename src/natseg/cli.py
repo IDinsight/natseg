@@ -1,7 +1,7 @@
 """Command-line interface (spec Section 9).
 
-`validate` and `blocks` work. The other commands check the config and then
-report which milestone will implement them.
+`validate`, `blocks`, and `occupancy` work. The other commands check the
+config and then report which milestone will implement them.
 """
 
 from __future__ import annotations
@@ -16,7 +16,8 @@ from pydantic import ValidationError
 from natseg import __version__
 from natseg.config import ConfigError, NatsegConfig, load_config
 from natseg.io import OUTPUT_GPKG, InputError, write_layers
-from natseg.pipeline import run_blocks
+from natseg.occupancy import OccupancyInputError
+from natseg.pipeline import run_blocks, run_occupancy
 
 logger = logging.getLogger("natseg")
 
@@ -118,11 +119,70 @@ def blocks(config: ConfigArg) -> None:
     typer.echo(f"Wrote {len(result.blocks.blocks)} blocks in {n_units} constraint units to {path}")
 
 
+def _config_values_note(cfg: NatsegConfig) -> str | None:
+    """The note spec 6.5 and 8 ask for when household estimates rest on config values.
+
+    None when no household estimate is made (``measure: buildings``) or when
+    households come straight from a column.
+    """
+    occ = cfg.occupancy
+    if cfg.target.measure == "buildings":
+        return None
+    if occ.source == "column":
+        if occ.column_units != "people":
+            return None
+        keys = ["occupancy.persons_per_household"]
+    else:
+        hpb = "occupancy.households_per_building"
+        keys = {
+            "population_raster": ["occupancy.persons_per_household"],
+            "area_bins": [f"{hpb}.area_bins_m2", f"{hpb}.per_bin"],
+            "constant": [f"{hpb}.rho"],
+        }[occ.households_per_building.model]
+    return (
+        f"Note: household estimates rest on config values ({', '.join(keys)}). "
+        "Defaults are placeholders: set them from local information (e.g. a recent "
+        "DHS, NFHS, or census) and treat the estimates as rough."
+    )
+
+
 @app.command()
 def occupancy(config: ConfigArg) -> None:
     """Run only the occupancy module and write buildings with occupancy columns."""
-    _load(config)
-    _not_implemented("occupancy", "M2")
+    cfg = _load(config)
+    try:
+        result = run_occupancy(cfg)
+    except (InputError, OccupancyInputError) as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise typer.Exit(code=1) from e
+    path = cfg.run.output_dir / OUTPUT_GPKG
+    write_layers(path, {"buildings": result.buildings})
+    s = result.summary
+    typer.echo(f"Wrote {s.n_buildings} buildings to {path}")
+    typer.echo(
+        f"Dropped {s.n_dropped_in_water} buildings inside water polygons and "
+        f"{s.n_outside_study_area} outside the study area."
+    )
+    if s.population_total is not None:
+        typer.echo(
+            f"Population: {s.population_total:,.0f} in cells touching the study area; "
+            f"{s.population_unallocated_share:.1%} unallocated; "
+            f"{s.zero_population_share:.1%} of buildings in zero-population cells; "
+            f"{s.n_population_nodata} in nodata cells."
+        )
+    if s.n_column_missing:
+        typer.echo(
+            f"{s.n_column_missing} buildings had no value in {cfg.occupancy.column!r} "
+            "and were counted as 0."
+        )
+    if s.n_residential_nodata:
+        typer.echo(
+            f"{s.n_residential_nodata} buildings fell in nodata cells of the residential "
+            "raster and kept their residential probability."
+        )
+    note = _config_values_note(cfg)
+    if note is not None:
+        typer.echo(note)
 
 
 @app.command()

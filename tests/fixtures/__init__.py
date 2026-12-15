@@ -12,7 +12,10 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import geopandas as gpd
+import numpy as np
+import rasterio
 import yaml
+from rasterio.transform import Affine
 from shapely import affinity
 from shapely.geometry.base import BaseGeometry
 
@@ -23,10 +26,40 @@ X0, Y0 = 500_000.0, 830_000.0
 TAG_COLUMNS = ("highway", "railway", "waterway", "natural", "tunnel", "covered", "amenity")
 
 
+class Population(NamedTuple):
+    """A one-band population raster, written by :func:`write_raster`."""
+
+    values: np.ndarray
+    transform: Affine
+    crs: str
+    nodata: float
+
+
 class Fixture(NamedTuple):
     study_area: gpd.GeoDataFrame
     constraint_units: gpd.GeoDataFrame | None
     features: gpd.GeoDataFrame
+    buildings: gpd.GeoDataFrame | None = None
+    population: Population | None = None
+
+
+def write_raster(path: Path, population: Population) -> Path:
+    """Write a population raster as a float32 GeoTIFF and return its path."""
+    values = np.asarray(population.values, dtype="float32")
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        height=values.shape[0],
+        width=values.shape[1],
+        count=1,
+        dtype="float32",
+        crs=population.crs,
+        transform=population.transform,
+        nodata=population.nodata,
+    ) as dst:
+        dst.write(values, 1)
+    return path
 
 
 def shift(geom: BaseGeometry) -> BaseGeometry:
@@ -49,11 +82,13 @@ def _builders() -> dict[str, Callable[[], Fixture]]:
     # Imported here to avoid a circular import (the modules import Fixture).
     from fixtures.dirty_topology import clean_topology, dirty_topology
     from fixtures.grid_town import grid_town
+    from fixtures.mixed_footprints import mixed_footprints
 
     return {
         "grid_town": grid_town,
         "dirty_topology": dirty_topology,
         "clean_topology": clean_topology,
+        "mixed_footprints": mixed_footprints,
     }
 
 
@@ -73,6 +108,13 @@ def write_fixture(name: str, directory: Path) -> Path:
     features = directory / "features.gpkg"
     fixture.features.to_file(features, engine="pyogrio")
     inputs["features"] = {"source": "file", "path": str(features)}
+    if fixture.buildings is not None:
+        buildings = directory / "buildings.gpkg"
+        fixture.buildings.to_file(buildings, engine="pyogrio")
+        inputs["buildings"] = {"source": "file", "path": str(buildings)}
+    if fixture.population is not None:
+        raster = write_raster(directory / "population.tif", fixture.population)
+        inputs["population_raster"] = str(raster)
 
     config = {
         "run": {"name": name, "output_dir": str(directory / "out")},

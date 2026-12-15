@@ -82,9 +82,46 @@ entry says what was chosen and why.
 18. **OSM features need a local file** in M1: `source: osm` with no path is an
     error until the fetchers exist.
 
-## Open
+## M2
 
-- Whether `inputs.population_raster: null` with the population-raster model is an
-  error or means "fetch WorldPop". Decide when `natseg.data.population` is written.
-- What happens when a configured filter's input is missing (`known_sites` with no
-  `inputs.known_sites`, `raster` with no `inputs.residential_raster`). Decide in M2.
+1. **Population raster required by the raster model.** `population_raster:
+   null` with `model: population_raster` is an error when the model runs
+   (`source: estimate`, `measure: households`), until a WorldPop fetcher
+   exists. Same rule as OSM features in M1. Column mode never builds the
+   model, so it needs no raster.
+2. **Missing filter inputs skip the filter with a warning**: `known_sites`
+   without `inputs.known_sites`, `raster` without `inputs.residential_raster`,
+   `confidence` on a layer with no `confidence` column. The default filter
+   list then works for any building source. A NaN confidence counts as no
+   information (kept).
+3. **Filters combine by multiplying their probabilities**, which is what
+   "applied in sequence, each able to lower p_i" gives for the built-ins.
+4. **Every building is located by its representative point**, in the working
+   CRS: water drop, raster cells (point reprojected to the raster's CRS; also
+   for the residential raster, where 6.4 says centroid), settlement layer,
+   study area, block. A point on a polygon edge counts as inside; a point on a
+   shared block border goes to the lower `block_id`.
+5. **Raster details.** Band 1. Points outside the raster count as nodata.
+   Population shares in the report use whole cells touching the study area
+   and the buildings (compounds in compound mode) kept in it.
+6. **Building load extent**: the whole raster cells touching the study area's
+   bounding box for the raster model, else the study area's bounding box;
+   rows intersecting it are read.
+7. **Settlement types.** A layer needs a `settlement_type` column; first
+   polygon wins on overlap; buildings in no polygon get `"other"`. With no
+   source every building is `"all"`. The density rule: buildings within
+   250 m of a building's representative point, 20 or more per hectare ->
+   `"urban"`, else `"rural"`; the constants are placeholders like `rho`.
+8. **Compounds** are clustered over all buildings, including filtered ones.
+   A compound takes the geometry and settlement type of its largest building
+   (ties to the lowest row). `compound_id` is 1-based.
+9. **`natseg occupancy` output** is `natseg_output.gpkg` with one
+   `buildings` layer, replacing any existing file (as in M1-17). Building
+   sources other than a local file need `inputs.buildings.path` until the
+   fetchers exist.
+10. **No per-building low/high columns.** With no config input for published
+    bounds, `hh_est_low/high` are `low_factor`/`high_factor` times `hh_est`,
+    computed in M5. Under `measure: buildings` no households model runs and
+    `hh_per_building` is null.
+11. **Non-numeric values in an occupancy column count as missing**, so they
+    follow `column_missing` like empty cells.

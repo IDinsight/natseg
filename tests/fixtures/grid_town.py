@@ -1,4 +1,6 @@
-"""Fixture 1, grid town (spec Section 11), block-level part. Buildings come in M2.
+"""Fixture 1, grid town (spec Section 11), block-level part.
+
+Buildings come with M3's partition tests.
 
 A 600 m square town crossed by minor roads, one major road (x = 300), and a
 river (y = 350), with a 400 m2 pond in the south-west cell. All lines run 50 m

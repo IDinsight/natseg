@@ -1,5 +1,24 @@
 # Changelog
 
+## M2 Occupancy (2026-12-15)
+
+- `natseg.occupancy` (self-contained, imports nothing else from natseg):
+  `estimate_occupancy`; residential filters `AreaFilter`, `ConfidenceFilter`,
+  `KnownSitesFilter`, `RasterFilter`, `KeepAllFilter`; households-per-building
+  models `PopulationRasterHouseholds` (whole-cell allocation, native raster
+  CRS, mismatch report), `AreaBinHouseholds`, `ConstantHouseholds`;
+  settlement types from a layer or a building-density rule; compound mode.
+- `natseg.attach`: config translation, the column source
+  (`occupancy.source: column`), the water and study-area drops, and block
+  aggregation (`size_est`, each building in exactly one block).
+- `natseg occupancy CONFIG.yaml` writes `natseg_output.gpkg` with a
+  `buildings` layer and prints drop counts, population mismatches, and a
+  note when estimates rest on config values.
+- `read_layer` can read only the rows inside given bounds.
+- Synthetic fixture 6 (mixed footprints, generated population raster) with
+  tests for the filters, models, compounds, column source, and aggregation.
+- Design decisions in `docs/decisions.md` under M2.
+
 ## M1 Blocks (2026-12-15)
 
 - `natseg blocks CONFIG.yaml` reads the study area, constraint units, and a local

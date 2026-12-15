@@ -63,7 +63,7 @@ def test_validate_missing_config(tmp_path: Path) -> None:
     assert "not found" in result.output
 
 
-@pytest.mark.parametrize("command", ["run", "occupancy", "calibrate", "fetch"])
+@pytest.mark.parametrize("command", ["run", "calibrate", "fetch"])
 def test_unimplemented_commands(
     command: str, minimal: dict[str, Any], write_yaml: WriteYaml
 ) -> None:
@@ -121,3 +121,87 @@ def test_blocks_missing_study_area(minimal: dict[str, Any], write_yaml: WriteYam
     assert result.exit_code == 1
     assert "Error:" in result.output
     assert "study_area.gpkg" in result.output
+
+
+def _fixture6(tmp_path: Path, **occupancy: Any) -> Path:
+    config = write_fixture("mixed_footprints", tmp_path)
+    data = yaml.safe_load(config.read_text(encoding="utf-8"))
+    data["occupancy"].update(occupancy)
+    config.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return config
+
+
+def test_occupancy_mixed_footprints(tmp_path: Path) -> None:
+    config = _fixture6(tmp_path)
+    result = runner.invoke(app, ["occupancy", str(config)])
+    assert result.exit_code == 0, result.output
+    out = tmp_path / "out" / "natseg_output.gpkg"
+    assert f"Wrote 18 buildings to {out}" in result.output
+    assert "Dropped 1 buildings inside water polygons and 1 outside the study area." in (
+        result.output
+    )
+    assert "Population: 580 in cells touching the study area; 15.5% unallocated" in result.output
+    assert "occupancy.persons_per_household" in result.output
+    assert {name for name, _ in pyogrio.list_layers(out)} == {"buildings"}
+    buildings = gpd.read_file(out, layer="buildings")
+    assert len(buildings) == 18
+    assert {"footprint_area_m2", "settlement_type", "p_residential", "hh_per_building"} <= set(
+        buildings.columns
+    )
+
+
+def test_occupancy_area_bins_note(tmp_path: Path) -> None:
+    config = _fixture6(tmp_path, households_per_building={"model": "area_bins"})
+    result = runner.invoke(app, ["occupancy", str(config)])
+    assert result.exit_code == 0, result.output
+    assert "occupancy.households_per_building.per_bin" in result.output
+    assert "Population:" not in result.output
+
+
+def test_occupancy_measure_buildings_has_no_note(tmp_path: Path) -> None:
+    config = _fixture6(tmp_path)
+    data = yaml.safe_load(config.read_text(encoding="utf-8"))
+    data["target"] = {"measure": "buildings"}
+    config.write_text(yaml.safe_dump(data), encoding="utf-8")
+    result = runner.invoke(app, ["occupancy", str(config)])
+    assert result.exit_code == 0, result.output
+    assert "Note:" not in result.output
+
+
+def test_occupancy_column_missing_reported(tmp_path: Path) -> None:
+    config = _fixture6(
+        tmp_path,
+        source="column",
+        column="hh_external",
+        column_units="people",
+        column_missing="zero",
+        filters=[],
+    )
+    path = tmp_path / "buildings.gpkg"
+    buildings = gpd.read_file(path)
+    buildings.loc[buildings["name"].isin(["a25", "a60"]), "hh_external"] = None
+    buildings.to_file(path, engine="pyogrio")
+    result = runner.invoke(app, ["occupancy", str(config)])
+    assert result.exit_code == 0, result.output
+    assert "2 buildings had no value in 'hh_external' and were counted as 0." in result.output
+    assert "Note: household estimates rest on config values (occupancy.persons_per_household)" in (
+        result.output
+    )
+
+
+def test_occupancy_google_without_path(tmp_path: Path) -> None:
+    config = write_fixture("mixed_footprints", tmp_path)
+    data = yaml.safe_load(config.read_text(encoding="utf-8"))
+    data["inputs"]["buildings"] = {"source": "google", "path": None}
+    config.write_text(yaml.safe_dump(data), encoding="utf-8")
+    result = runner.invoke(app, ["occupancy", str(config)])
+    assert result.exit_code == 1
+    assert "not implemented yet" in result.output
+
+
+def test_occupancy_raster_error(tmp_path: Path) -> None:
+    config = write_fixture("mixed_footprints", tmp_path)
+    (tmp_path / "population.tif").write_text("not a raster", encoding="utf-8")
+    result = runner.invoke(app, ["occupancy", str(config)])
+    assert result.exit_code == 1
+    assert "Error: cannot open raster" in result.output
